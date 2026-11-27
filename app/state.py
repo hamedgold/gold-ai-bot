@@ -10,7 +10,6 @@ def load_state():
             return json.loads(STATE_FILE.read_text(encoding="utf-8"))
         except Exception:
             pass
-
     return {
         "trade": None,
         "last_signal_key": None,
