@@ -1,22 +1,72 @@
+
 import pandas as pd
+
 
 def _ema(series, period):
     return series.ewm(span=period, adjust=False).mean()
 
-def analyze(df):
-    if df is None or len(df) < 70:
+
+def _prepare_closed_data(df):
+    if df is None or len(df) < 71:
         return None
 
     d = df.copy()
-    close = d["close"]
-    d["ema20"] = _ema(close, 20)
-    d["ema60"] = _ema(close, 60)
-    d["range"] = d["high"] - d["low"]
-    d["atr"] = d["range"].rolling(14).mean()
+
+    required = ["open", "high", "low", "close", "datetime"]
+    if any(col not in d.columns for col in required):
+        return None
+
+    d = d.sort_values("datetime").reset_index(drop=True)
+
+    for col in ["open", "high", "low", "close"]:
+        d[col] = pd.to_numeric(d[col], errors="coerce")
+
+    d = d.dropna(subset=["open", "high", "low", "close"])
+
+    # آخرین کندل ممکن است هنوز در حال تشکیل باشد.
+    # برای تحلیل محافظه‌کارانه از آن استفاده نمی‌کنیم.
+    d = d.iloc[:-1].copy()
+
+    if len(d) < 70:
+        return None
+
+    return d.reset_index(drop=True)
+
+
+def _add_indicators(df):
+    d = df.copy()
+
+    d["ema20"] = _ema(d["close"], 20)
+    d["ema60"] = _ema(d["close"], 60)
+
+    previous_close = d["close"].shift(1)
+
+    tr1 = d["high"] - d["low"]
+    tr2 = (d["high"] - previous_close).abs()
+    tr3 = (d["low"] - previous_close).abs()
+
+    true_range = pd.concat(
+        [tr1, tr2, tr3],
+        axis=1
+    ).max(axis=1)
+
+    d["atr"] = true_range.rolling(14).mean()
+
+    return d
+
+
+def analyze(df):
+    d = _prepare_closed_data(df)
+
+    if d is None:
+        return None
+
+    d = _add_indicators(d)
 
     last = d.iloc[-1]
     prev = d.iloc[-2]
     recent = d.iloc[-21:-1]
+
     atr = float(last["atr"])
 
     if pd.isna(atr) or atr <= 0:
@@ -24,62 +74,81 @@ def analyze(df):
 
     score_buy = 0
     score_sell = 0
-    reasons_buy, reasons_sell = [], []
 
+    reasons_buy = []
+    reasons_sell = []
+
+    # جهت قیمت نسبت به EMA60
     if last["close"] > last["ema60"]:
         score_buy += 20
-        reasons_buy.append("قیمت بالای میانگین ۶۰")
+        reasons_buy.append("قیمت بالای EMA60")
 
-    if last["close"] < last["ema60"]:
+    elif last["close"] < last["ema60"]:
         score_sell += 20
-        reasons_sell.append("قیمت پایین میانگین ۶۰")
+        reasons_sell.append("قیمت پایین EMA60")
 
+    # ترتیب میانگین‌ها
     if last["ema20"] > last["ema60"]:
         score_buy += 15
-        reasons_buy.append("ترتیب صعودی میانگین‌ها")
+        reasons_buy.append("ترتیب صعودی EMA20 و EMA60")
 
-    if last["ema20"] < last["ema60"]:
+    elif last["ema20"] < last["ema60"]:
         score_sell += 15
-        reasons_sell.append("ترتیب نزولی میانگین‌ها")
+        reasons_sell.append("ترتیب نزولی EMA20 و EMA60")
 
-    if last["close"] > prev["high"]:
-        score_buy += 20
-        reasons_buy.append("شکست سقف کندل قبل")
+    # شکست محدوده؛ برای جلوگیری از امتیاز تکراری،
+    # شکست محدوده و شکست کندل قبلی با هم جمع نمی‌شوند.
+    range_high = recent["high"].max()
+    range_low = recent["low"].min()
 
-    if last["close"] < prev["low"]:
-        score_sell += 20
-        reasons_sell.append("شکست کف کندل قبل")
-
-    if last["close"] > recent["high"].max():
+    if last["close"] > range_high:
         score_buy += 25
         reasons_buy.append("شکست سقف محدوده اخیر")
 
-    if last["close"] < recent["low"].min():
+    elif last["close"] < range_low:
         score_sell += 25
         reasons_sell.append("شکست کف محدوده اخیر")
 
+    elif last["close"] > prev["high"]:
+        score_buy += 20
+        reasons_buy.append("شکست سقف کندل قبل")
+
+    elif last["close"] < prev["low"]:
+        score_sell += 20
+        reasons_sell.append("شکست کف کندل قبل")
+
+    # قدرت بدنه کندل
     body = abs(float(last["close"] - last["open"]))
 
     if body >= 0.6 * atr and last["close"] > last["open"]:
         score_buy += 20
         reasons_buy.append("کندل صعودی قدرتمند")
 
-    if body >= 0.6 * atr and last["close"] < last["open"]:
+    elif body >= 0.6 * atr and last["close"] < last["open"]:
         score_sell += 20
         reasons_sell.append("کندل نزولی قدرتمند")
 
-    side, score, reasons = (
-        ("BUY", score_buy, reasons_buy)
-        if score_buy >= score_sell
-        else ("SELL", score_sell, reasons_sell)
-    )
+    # انتخاب جهت قوی‌تر
+    if score_buy > score_sell:
+        side = "BUY"
+        score = score_buy
+        reasons = reasons_buy
+
+    elif score_sell > score_buy:
+        side = "SELL"
+        score = score_sell
+        reasons = reasons_sell
+
+    else:
+        return None
 
     if score < 80:
         return None
 
     entry = float(last["close"])
-    stop = entry - 1.2 * atr if side == "BUY" else entry + 1.2 * atr
     direction = 1 if side == "BUY" else -1
+
+    stop = entry - direction * 1.2 * atr
 
     return {
         "side": side,
@@ -98,32 +167,51 @@ def analyze(df):
 
 
 def reversal_level(df, trade):
-    d = df.copy()
-    d["ema20"] = _ema(d["close"], 20)
-    d["ema60"] = _ema(d["close"], 60)
+    d = _prepare_closed_data(df)
 
-    last, prev = d.iloc[-1], d.iloc[-2]
-    direction = trade["direction"]
+    if d is None or not trade:
+        return 0
+
+    d = _add_indicators(d)
+
+    last = d.iloc[-1]
+    prev = d.iloc[-2]
+
+    direction = int(trade["direction"])
     against = 0
 
-    if (direction == 1 and last["close"] < last["ema20"]) or \
-       (direction == -1 and last["close"] > last["ema20"]):
+    # سطح اول: عبور از EMA20
+    if (
+        direction == 1 and last["close"] < last["ema20"]
+    ) or (
+        direction == -1 and last["close"] > last["ema20"]
+    ):
         against += 1
 
-    if (direction == 1 and last["ema20"] < prev["ema20"]) or \
-       (direction == -1 and last["ema20"] > prev["ema20"]):
+    # سطح دوم: تغییر جهت EMA20
+    if (
+        direction == 1 and last["ema20"] < prev["ema20"]
+    ) or (
+        direction == -1 and last["ema20"] > prev["ema20"]
+    ):
         against += 1
 
+    # سطح سوم: شکست ساختار کوتاه‌مدت
     window = d.iloc[-6:-1]
 
-    if direction == 1 and last["close"] < window["low"].min():
+    if (
+        direction == 1 and last["close"] < window["low"].min()
+    ) or (
+        direction == -1 and last["close"] > window["high"].max()
+    ):
         against += 1
 
-    if direction == -1 and last["close"] > window["high"].max():
-        against += 1
-
-    if (direction == 1 and last["close"] < last["ema60"]) or \
-       (direction == -1 and last["close"] > last["ema60"]):
+    # سطح چهارم: عبور از EMA60
+    if (
+        direction == 1 and last["close"] < last["ema60"]
+    ) or (
+        direction == -1 and last["close"] > last["ema60"]
+    ):
         against += 1
 
     return min(against, 4)
