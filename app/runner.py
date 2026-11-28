@@ -40,8 +40,7 @@ def start_monitor(application, chat_id):
 
             df = df.sort_values("datetime").reset_index(drop=True)
 
-            # آخرین کندل از قبل کنار گذاشته می‌شود؛
-            # چون ممکن است هنوز در حال تشکیل باشد.
+            # آخرین کندل ممکن است هنوز در حال تشکیل باشد.
             if len(df) < 72:
                 return
 
@@ -70,10 +69,7 @@ def start_monitor(application, chat_id):
             if trade:
                 direction = int(trade["direction"])
 
-                # =================================
                 # بررسی حد ضرر
-                # =================================
-
                 active_stop = float(
                     trade.get("trailing_stop", trade["stop"])
                 )
@@ -106,10 +102,7 @@ def start_monitor(application, chat_id):
                     save_state(state)
                     return
 
-                # =================================
                 # بررسی TP1 تا TP4
-                # =================================
-
                 for n in range(1, 5):
                     if state.get("last_tp", 0) >= n:
                         continue
@@ -134,11 +127,10 @@ def start_monitor(application, chat_id):
                         if sent:
                             state["last_tp"] = n
 
-                # =================================
                 # بررسی هشدار برگشت روند
-                # =================================
+                # اصلاح مهم: تابع خودش کندل ناقص آخر را حذف می‌کند.
+                level = reversal_level(df, trade)
 
-                level = reversal_level(closed, trade)
                 previous = state.get("last_alert_level", 0)
 
                 messages = {
@@ -163,13 +155,9 @@ def start_monitor(application, chat_id):
                     if sent:
                         state["last_alert_level"] = level
 
-                # =================================
                 # حد ضرر شناور بعد از TP4
-                # =================================
-
                 if state.get("last_tp", 0) >= 4:
                     distance = float(trade["atr"])
-
                     candidate = close - direction * distance
 
                     old_trail = trade.get("trailing_stop")
@@ -192,10 +180,7 @@ def start_monitor(application, chat_id):
                 save_state(state)
                 return
 
-            # =================================
             # جستجوی سیگنال جدید
-            # =================================
-
             signal = analyze(df)
 
             if signal:
