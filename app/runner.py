@@ -1,3 +1,4 @@
+
 import logging
 import asyncio
 
@@ -20,144 +21,72 @@ async def send(context, chat_id, message):
             chat_id=chat_id,
             text=message
         )
+        return True
     except TelegramError:
         log.exception("Telegram message failed")
+        return False
 
 
 def start_monitor(application, chat_id):
 
     async def monitor(context):
-
         state = load_state()
 
         try:
-            # دریافت اطلاعات طلا
             df = await asyncio.to_thread(fetch_gold_bars)
 
-            if df is None or df.empty or len(df) < 70:
+            if df is None or df.empty:
                 return
 
-            price = float(df.iloc[-1]["close"])
+            df = df.sort_values("datetime").reset_index(drop=True)
+
+            # آخرین کندل از قبل کنار گذاشته می‌شود؛
+            # چون ممکن است هنوز در حال تشکیل باشد.
+            if len(df) < 72:
+                return
+
+            closed = df.iloc[:-1].copy().reset_index(drop=True)
+
+            if len(closed) < 71:
+                return
+
+            bar = closed.iloc[-1]
+            bar_time = str(bar["datetime"])
+
+            # هر کندل فقط یک بار پردازش شود.
+            if state.get("last_processed_bar_time") == bar_time:
+                return
+
+            state["last_processed_bar_time"] = bar_time
+
+            high = float(bar["high"])
+            low = float(bar["low"])
+            close = float(bar["close"])
 
             state["data_error_sent"] = False
 
             trade = state.get("trade")
 
-            # =================================
-            # بررسی معامله فعال
-            # =================================
-
             if trade:
-
                 direction = int(trade["direction"])
-
-                # بررسی TP1 تا TP4
-                for n in range(1, 5):
-
-                    if state.get("last_tp", 0) >= n:
-                        continue
-
-                    target = float(trade[f"tp{n}"])
-
-                    reached = (
-                        price >= target
-                        if direction == 1
-                        else price <= target
-                    )
-
-                    if reached:
-
-                        state["last_tp"] = n
-
-                        await send(
-                            context,
-                            chat_id,
-                            f"🎯 حد سود شماره {n} لمس شد.\n"
-                            f"قیمت: {fmt(price)}\n"
-                            "قدرت روند دوباره بررسی می‌شود."
-                        )
-
-                # =================================
-                # هشدار تغییر روند
-                # =================================
-
-                level = reversal_level(df, trade)
-
-                previous = state.get("last_alert_level", 0)
-
-                messages = {
-                    1: "🟡 هشدار سطح ۱: ضعف اولیه روند مشاهده شد.",
-                    2: "🟠 هشدار سطح ۲: احتمال تغییر روند افزایش یافته است.",
-                    3: "🔴 هشدار سطح ۳: شکست ساختار در خلاف جهت معامله.",
-                    4: "🚨 هشدار سطح ۴: عبور قیمت از EMA60 در خلاف جهت معامله."
-                }
-
-                if level > previous:
-
-                    state["last_alert_level"] = level
-
-                    await send(
-                        context,
-                        chat_id,
-                        f"{messages[level]}\n"
-                        f"جهت معامله: {'خرید' if direction == 1 else 'فروش'}\n"
-                        f"قیمت فعلی: {fmt(price)}\n\n"
-                        "⚠️ احتمال برگشت روند وجود دارد. "
-                        "خروج یا محافظت از سود را بررسی کن.\n"
-                        "ربات سفارش را خودکار نمی‌بندد."
-                    )
-
-                # =================================
-                # حد ضرر شناور بعد از TP4
-                # =================================
-
-                if state.get("last_tp", 0) >= 4:
-
-                    distance = float(trade["atr"])
-
-                    candidate = price - direction * distance
-
-                    old_trail = trade.get("trailing_stop")
-
-                    if old_trail is None:
-
-                        trade["trailing_stop"] = candidate
-
-                    elif direction == 1:
-
-                        trade["trailing_stop"] = max(
-                            float(old_trail),
-                            candidate
-                        )
-
-                    else:
-
-                        trade["trailing_stop"] = min(
-                            float(old_trail),
-                            candidate
-                        )
 
                 # =================================
                 # بررسی حد ضرر
                 # =================================
 
                 active_stop = float(
-                    trade.get(
-                        "trailing_stop",
-                        trade["stop"]
-                    )
+                    trade.get("trailing_stop", trade["stop"])
                 )
 
                 stop_hit = (
-                    price <= active_stop
+                    low <= active_stop
                     if direction == 1
-                    else price >= active_stop
+                    else high >= active_stop
                 )
 
                 if stop_hit:
-
                     reason = (
-                        "حد ضرر شناور محافظ سود"
+                        "حد ضرر شناور"
                         if trade.get("trailing_stop") is not None
                         else "حد ضرر اولیه"
                     )
@@ -166,13 +95,99 @@ def start_monitor(application, chat_id):
                         context,
                         chat_id,
                         f"⛔ {reason} لمس شد.\n"
-                        f"قیمت: {fmt(price)}\n"
+                        f"سطح حد ضرر: {fmt(active_stop)}\n"
+                        f"بازه کندل: {fmt(low)} تا {fmt(high)}\n"
                         "پایش معامله آزمایشی پایان یافت."
                     )
 
                     state["trade"] = None
                     state["last_alert_level"] = 0
                     state["last_tp"] = 0
+                    save_state(state)
+                    return
+
+                # =================================
+                # بررسی TP1 تا TP4
+                # =================================
+
+                for n in range(1, 5):
+                    if state.get("last_tp", 0) >= n:
+                        continue
+
+                    target = float(trade[f"tp{n}"])
+
+                    reached = (
+                        high >= target
+                        if direction == 1
+                        else low <= target
+                    )
+
+                    if reached:
+                        sent = await send(
+                            context,
+                            chat_id,
+                            f"🎯 حد سود شماره {n} لمس شد.\n"
+                            f"سطح هدف: {fmt(target)}\n"
+                            f"بازه کندل: {fmt(low)} تا {fmt(high)}"
+                        )
+
+                        if sent:
+                            state["last_tp"] = n
+
+                # =================================
+                # بررسی هشدار برگشت روند
+                # =================================
+
+                level = reversal_level(closed, trade)
+                previous = state.get("last_alert_level", 0)
+
+                messages = {
+                    1: "🟡 هشدار سطح ۱: ضعف اولیه روند.",
+                    2: "🟠 هشدار سطح ۲: احتمال تغییر روند افزایش یافته.",
+                    3: "🔴 هشدار سطح ۳: شکست ساختار در خلاف جهت معامله.",
+                    4: "🚨 هشدار سطح ۴: عبور قیمت از EMA60 در خلاف جهت معامله."
+                }
+
+                if level > previous:
+                    sent = await send(
+                        context,
+                        chat_id,
+                        f"{messages[level]}\n"
+                        f"جهت معامله: {'خرید' if direction == 1 else 'فروش'}\n"
+                        f"قیمت بسته‌شدن: {fmt(close)}\n\n"
+                        "⚠️ احتمال برگشت روند وجود دارد. "
+                        "خروج یا محافظت از سود را بررسی کن.\n"
+                        "ربات سفارش را خودکار نمی‌بندد."
+                    )
+
+                    if sent:
+                        state["last_alert_level"] = level
+
+                # =================================
+                # حد ضرر شناور بعد از TP4
+                # =================================
+
+                if state.get("last_tp", 0) >= 4:
+                    distance = float(trade["atr"])
+
+                    candidate = close - direction * distance
+
+                    old_trail = trade.get("trailing_stop")
+
+                    if old_trail is None:
+                        trade["trailing_stop"] = candidate
+
+                    elif direction == 1:
+                        trade["trailing_stop"] = max(
+                            float(old_trail),
+                            candidate
+                        )
+
+                    else:
+                        trade["trailing_stop"] = min(
+                            float(old_trail),
+                            candidate
+                        )
 
                 save_state(state)
                 return
@@ -184,26 +199,14 @@ def start_monitor(application, chat_id):
             signal = analyze(df)
 
             if signal:
-
                 key = f'{signal["side"]}:{signal["time"]}'
 
                 if key != state.get("last_signal_key"):
-
-                    state["last_signal_key"] = key
-                    state["trade"] = signal
-
-                    state["last_alert_level"] = 0
-                    state["last_tp"] = 0
-
-                    side_fa = (
-                        "خرید"
-                        if signal["side"] == "BUY"
-                        else "فروش"
-                    )
-
-                    message = (
+                    sent = await send(
+                        context,
+                        chat_id,
                         "📊 سیگنال جدید طلای جهانی\n\n"
-                        f"جهت: {side_fa}\n"
+                        f"جهت: {'خرید' if signal['side'] == 'BUY' else 'فروش'}\n"
                         "تایم‌فریم: ۵ دقیقه\n\n"
                         f"ورود: {fmt(signal['entry'])}\n"
                         f"حد ضرر: {fmt(signal['stop'])}\n\n"
@@ -217,17 +220,19 @@ def start_monitor(application, chat_id):
                         "ربات سفارش واقعی ثبت نمی‌کند."
                     )
 
-                    await send(context, chat_id, message)
+                    if sent:
+                        state["last_signal_key"] = key
+                        state["trade"] = signal
+                        state["last_alert_level"] = 0
+                        state["last_tp"] = 0
 
             save_state(state)
 
         except Exception as exc:
-
             log.exception("Market monitor failed")
 
             if not state.get("data_error_sent"):
-
-                await send(
+                sent = await send(
                     context,
                     chat_id,
                     "⚠️ خطا در بررسی بازار طلا:\n"
@@ -235,10 +240,10 @@ def start_monitor(application, chat_id):
                     "تنظیمات منبع داده را بررسی کن."
                 )
 
-                state["data_error_sent"] = True
-                save_state(state)
+                if sent:
+                    state["data_error_sent"] = True
+                    save_state(state)
 
-    # اجرای پایش هر ۶۰ ثانیه
     application.job_queue.run_repeating(
         monitor,
         interval=60,
