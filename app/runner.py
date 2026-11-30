@@ -323,44 +323,39 @@ def start_monitor(application, chat_id):
                 save_state(state)
                 return
 
-            # بررسی ساعت معاملاتی
+            # اطلاعات سشن؛ فقط برای نمایش و امتیاز کمکی
             session, preferred = _session_info(last["datetime"])
 
-            # هشدار آماده‌باش شکست رنج
-            if preferred:
-                alert = range_alert(df)
+            # هشدار آماده‌باش شکست رنج در تمام ساعات بازار
+            alert = range_alert(df)
 
-                if alert:
-                    allowed, key = range_alert_allowed(
-                        state, alert
+            if alert:
+                allowed, key = range_alert_allowed(state, alert)
+
+                if allowed:
+                    message = (
+                        "👀 هشدار آماده‌باش شکست رنج\n\n"
+                        f'{alert["message"]}\n'
+                        f'سطح محدوده: {fmt(alert["level"])}\n'
+                        f"زمان: {tehran_time(bar_time)}\n\n"
+                        "این هشدار ورود نیست؛ "
+                        "منتظر نشانه معتبر شکست باش."
                     )
 
-                    if allowed:
-                        message = (
-                            "👀 هشدار آماده‌باش شکست رنج\n\n"
-                            f'{alert["message"]}\n'
-                            f'سطح محدوده: {fmt(alert["level"])}\n'
-                            f"زمان: {tehran_time(bar_time)}\n\n"
-                            "این هشدار ورود نیست؛ "
-                            "منتظر نشانه معتبر شکست باش."
-                        )
+                    if not await send(context, chat_id, message):
+                        return
 
-                        if not await send(context, chat_id, message):
-                            return
+                    state["last_range_alert_key"] = key
+                    state["last_range_alert_time"] = (
+                        now_utc().isoformat()
+                    )
 
-                        state["last_range_alert_key"] = key
-                        state["last_range_alert_time"] = (
-                            now_utc().isoformat()
-                        )
-                        save_state(state)
-
-            # بررسی سیگنال ورود
+            # بررسی سیگنال ورود در تمام ساعات بازار
             signal = analyze(df)
 
             if (
                 signal
                 and signal["score"] >= MIN_SIGNAL_SCORE
-                and signal.get("preferred_session", False)
             ):
                 signal_key = (
                     f'{signal["side"]}:{signal["time"]}'
