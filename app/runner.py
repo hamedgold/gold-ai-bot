@@ -11,11 +11,14 @@ from app.strategy import (
     reversal_level,
     range_alert,
     continuation_strength,
+    _prepare_closed_data,
+    _session_info,
 )
 from app.state import load_state, save_state
 
 log = logging.getLogger(__name__)
 
+MIN_SIGNAL_SCORE = 80
 RANGE_ALERT_COOLDOWN = 20 * 60
 
 
@@ -85,17 +88,7 @@ def start_monitor(application, chat_id):
                 .reset_index(drop=True)
             )
 
-            # strategy.py خودش کندل در حال تشکیل را تشخیص می‌دهد.
-            # اینجا دیگر آخرین ردیف را حذف نمی‌کنیم.
-
-            closed = df.copy()
-
-            bar_time = None
-
-            # برای جلوگیری از پردازش تکراری، آخرین کندل بسته‌شده را پیدا می‌کنیم.
-            from app.strategy import _prepare_closed_data
-
-            checked = _prepare_closed_data(closed)
+            checked = _prepare_closed_data(df)
 
             if checked is None or checked.empty:
                 return
@@ -114,9 +107,7 @@ def start_monitor(application, chat_id):
 
             trade = state.get("trade")
 
-            # -----------------------------------------
             # مدیریت معامله فعال
-            # -----------------------------------------
             if trade:
                 direction = int(trade["direction"])
 
@@ -147,7 +138,7 @@ def start_monitor(application, chat_id):
                     if reached:
                         reached_targets.append(n)
 
-                # برخورد حد ضرر و تارگت در یک کندل
+                # برخورد هم‌زمان حد ضرر و تارگت
                 if stop_hit and reached_targets:
                     sent = await send(
                         context,
@@ -155,13 +146,8 @@ def start_monitor(application, chat_id):
                         "⚠️ ابهام در نتیجه کندل\n\n"
                         "در یک کندل هم حد ضرر و هم تارگت لمس شده‌اند.\n"
                         f"حد ضرر: {fmt(active_stop)}\n"
-                        f"تارگت‌های لمس‌شده: "
-                        f"{', '.join('TP' + str(n) for n in reached_targets)}\n"
-                        f"بازه کندل: {fmt(low)} تا {fmt(high)}\n\n"
-                        "ترتیب برخورد از اطلاعات کندل مشخص نیست. "
-                        "برای ثبت محافظه‌کارانه پایش این معامله پایان می‌یابد. "
-                        "نتیجه واقعی را روی نمودار بررسی کن.\n"
-                        "ربات هیچ سفارشی اجرا نمی‌کند."
+                        f"تارگت‌ها: {', '.join('TP' + str(n) for n in reached_targets)}\n\n"
+                        "ترتیب برخورد مشخص نیست؛ نتیجه را روی نمودار بررسی کن."
                     )
 
                     if not sent:
@@ -174,22 +160,15 @@ def start_monitor(application, chat_id):
                     save_state(state)
                     return
 
-                # فقط حد ضرر لمس شده است
                 if stop_hit:
-                    reason = (
-                        "حد ضرر شناور"
-                        if trade.get("trailing_stop") is not None
-                        else "حد ضرر اولیه"
-                    )
-
                     sent = await send(
                         context,
                         chat_id,
-                        f"⛔ {reason} لمس شد.\n"
+                        "⛔ حد ضرر معامله آزمایشی لمس شد.\n"
                         f"سطح: {fmt(active_stop)}\n"
                         f"بازه کندل: {fmt(low)} تا {fmt(high)}\n\n"
-                        "پایش معامله آزمایشی پایان یافت. "
-                        "وضعیت واقعی اجرا را بررسی کن."
+                        "پایش معامله پایان یافت. "
+                        "وضعیت واقعی را روی نمودار بررسی کن."
                     )
 
                     if not sent:
@@ -202,7 +181,6 @@ def start_monitor(application, chat_id):
                     save_state(state)
                     return
 
-                # گزارش تارگت‌ها
                 if reached_targets:
                     highest = max(reached_targets)
 
@@ -211,25 +189,13 @@ def start_monitor(application, chat_id):
                         strong = continuation_strength(df, trade)
 
                         if n == 1:
-                            advice = (
-                                "به نسبت ۱:۱ رسیدی. "
-                                "ذخیره بخشی از سود و مدیریت باقی معامله را بررسی کن."
-                            )
+                            advice = "به TP1 رسیدی؛ مدیریت سود و کاهش ریسک را بررسی کن."
                         elif n == 2:
-                            advice = (
-                                "به نسبت ۱:۲ رسیدی. "
-                                "در صورت حفظ قدرت حرکت، ادامه معامله را بررسی کن."
-                            )
+                            advice = "به TP2 رسیدی؛ حد ضرر شناور را زیر نظر بگیر."
                         elif strong:
-                            advice = (
-                                "قدرت حرکت هنوز مناسب است؛ "
-                                "ادامه تا تارگت بعدی قابل بررسی است."
-                            )
+                            advice = "قدرت حرکت مناسب است؛ ادامه تا هدف بعدی قابل بررسی است."
                         else:
-                            advice = (
-                                "قدرت حرکت ضعیف شده؛ "
-                                "ذخیره سود را جدی بررسی کن."
-                            )
+                            advice = "قدرت حرکت ضعیف شده؛ ذخیره سود را جدی بررسی کن."
 
                         message = (
                             f"🎯 تارگت TP{n} لمس شد.\n"
@@ -238,7 +204,6 @@ def start_monitor(application, chat_id):
                             f"{advice}\n"
                             "ربات معامله را نمی‌بندد."
                         )
-
                     else:
                         lines = [
                             f"TP{n}: {fmt(trade[f'tp{n}'])}"
@@ -248,9 +213,7 @@ def start_monitor(application, chat_id):
                         message = (
                             "🎯 چند تارگت در یک کندل لمس شدند.\n\n"
                             + "\n".join(lines)
-                            + f"\n\nبالاترین تارگت: TP{highest}\n"
-                            "ترتیب دقیق رسیدن به تارگت‌ها مشخص نیست.\n"
-                            "ربات معامله را نمی‌بندد."
+                            + "\nترتیب دقیق رسیدن به اهداف مشخص نیست."
                         )
 
                     sent = await send(context, chat_id, message)
@@ -260,47 +223,37 @@ def start_monitor(application, chat_id):
 
                     state["last_tp"] = highest
 
-                # انتقال حد ضرر به نقطه ورود پس از TP1
+                # حد ضرر شناور پس از TP1
                 if state.get("last_tp", 0) >= 1:
                     entry = float(trade["entry"])
                     old_trail = trade.get("trailing_stop")
 
                     if old_trail is None:
                         trade["trailing_stop"] = entry
-
                     elif direction == 1:
                         trade["trailing_stop"] = max(
-                            float(old_trail),
-                            entry
+                            float(old_trail), entry
                         )
-
                     else:
                         trade["trailing_stop"] = min(
-                            float(old_trail),
-                            entry
+                            float(old_trail), entry
                         )
 
                 # حد ضرر شناور پس از TP2
                 if state.get("last_tp", 0) >= 2:
                     atr = float(trade["atr"])
                     candidate = close - direction * atr
-
                     old_trail = float(trade["trailing_stop"])
 
                     if direction == 1:
-                        candidate = min(candidate, close)
                         trade["trailing_stop"] = max(
-                            old_trail,
-                            candidate
+                            old_trail, min(candidate, close)
                         )
                     else:
-                        candidate = max(candidate, close)
                         trade["trailing_stop"] = min(
-                            old_trail,
-                            candidate
+                            old_trail, max(candidate, close)
                         )
 
-                # هشدار ضعف یا برگشت روند
                 level = reversal_level(df, trade)
                 previous = state.get("last_alert_level", 0)
 
@@ -316,10 +269,9 @@ def start_monitor(application, chat_id):
                         context,
                         chat_id,
                         f"{messages[level]}\n"
-                        f"جهت معامله: "
-                        f"{'خرید' if direction == 1 else 'فروش'}\n"
+                        f"جهت معامله: {'خرید' if direction == 1 else 'فروش'}\n"
                         f"قیمت: {fmt(close)}\n\n"
-                        "ذخیره سود یا خروج را بررسی کن.\n"
+                        "ذخیره سود یا خروج را بررسی کن. "
                         "ربات سفارش را خودکار نمی‌بندد."
                     )
 
@@ -332,43 +284,44 @@ def start_monitor(application, chat_id):
                 save_state(state)
                 return
 
-            # -----------------------------------------
-            # هشدار آماده‌باش شکست رنج
-            # -----------------------------------------
-            alert = range_alert(df)
+            # ساعت منتخب ایران
+            session, preferred = _session_info(bar["datetime"])
 
-            if alert:
-                allowed, key = _range_alert_allowed(
-                    state,
-                    alert
-                )
+            # هشدار آماده‌باش فقط در ساعات منتخب
+            if preferred:
+                alert = range_alert(df)
 
-                if allowed:
-                    sent = await send(
-                        context,
-                        chat_id,
-                        "👀 هشدار آماده‌باش شکست رنج\n\n"
-                        f'{alert["message"]}\n'
-                        f'سطح محدوده: {fmt(alert["level"])}\n'
-                        "این هشدار ورود نیست؛ "
-                        "منتظر نشانه معتبر شکست باش."
+                if alert:
+                    allowed, key = _range_alert_allowed(
+                        state, alert
                     )
 
-                    if not sent:
-                        return
+                    if allowed:
+                        sent = await send(
+                            context,
+                            chat_id,
+                            "👀 هشدار آماده‌باش شکست رنج\n\n"
+                            f'{alert["message"]}\n'
+                            f'سطح محدوده: {fmt(alert["level"])}\n'
+                            "این هشدار ورود نیست؛ منتظر نشانه معتبر شکست باش."
+                        )
 
-                    state["last_range_alert_key"] = key
-                    state["last_range_alert_time"] = (
-                        _now_utc().isoformat()
-                    )
-                    save_state(state)
+                        if not sent:
+                            return
 
-            # -----------------------------------------
+                        state["last_range_alert_key"] = key
+                        state["last_range_alert_time"] = (
+                            _now_utc().isoformat()
+                        )
+
             # بررسی سیگنال ورود
-            # -----------------------------------------
             signal = analyze(df)
 
-            if signal:
+            if (
+                signal
+                and signal["score"] >= MIN_SIGNAL_SCORE
+                and signal.get("preferred_session", False)
+            ):
                 key = f'{signal["side"]}:{signal["time"]}'
 
                 if key != state.get("last_signal_key"):
@@ -387,8 +340,7 @@ def start_monitor(application, chat_id):
                         f'🎯 TP4 (۱:۴): {fmt(signal["tp4"])}\n\n'
                         f'امتیاز کیفیت: {signal["score"]}/100\n'
                         f'دلایل: {"، ".join(signal["reasons"])}\n\n'
-                        "⚠️ هشدار آزمایشی است؛ "
-                        "سفارش خودکار ثبت نمی‌شود."
+                        "⚠️ هشدار آزمایشی است؛ سفارش خودکار ثبت نمی‌شود."
                     )
 
                     if not sent:
