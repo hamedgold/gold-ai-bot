@@ -93,9 +93,14 @@ def start_monitor(application, chat_id):
 
         monitor_running = True
         state = {}
+        state_loaded = False
 
         try:
             state = load_state()
+            state_loaded = True
+
+            if not isinstance(state, dict):
+                raise ValueError("Invalid state format")
 
             df = await asyncio.to_thread(fetch_gold_bars)
 
@@ -117,6 +122,7 @@ def start_monitor(application, chat_id):
             last = closed.iloc[-1]
             bar_time = str(last["datetime"])
 
+            # هر کندل فقط یک بار پردازش شود.
             if state.get("last_processed_bar_time") == bar_time:
                 return
 
@@ -222,16 +228,19 @@ def start_monitor(application, chat_id):
                                 "به TP1 رسیدی؛ کاهش ریسک و "
                                 "حفاظت از سود را بررسی کن."
                             )
+
                         elif number == 2:
                             advice = (
                                 "به TP2 رسیدی؛ حد ضرر شناور "
                                 "فعال شده است."
                             )
+
                         elif continuation_strength(df, trade):
                             advice = (
                                 "قدرت حرکت مناسب است؛ "
                                 "ادامه روند تا اهداف بعدی قابل بررسی است."
                             )
+
                         else:
                             advice = (
                                 "قدرت حرکت ضعیف شده؛ "
@@ -366,8 +375,8 @@ def start_monitor(application, chat_id):
                         "📊 سیگنال جدید طلای جهانی\n\n"
                         f'جهت: {"خرید" if signal["side"] == "BUY" else "فروش"}\n'
                         "نماد: XAU/USD\n"
-                        "تایم‌فریم: ۵ دقیقه\n"
-                        f"سشن: {signal.get('session', session)}\n"
+                        "تایم‌فریم: ۱ دقیقه\n"
+                        f'سشن: {signal.get("session", session)}\n'
                         f"زمان: {tehran_time(signal['time'])}\n\n"
                         f'ورود: {fmt(signal["entry"])}\n'
                         f'حد ضرر: {fmt(signal["stop"])}\n\n'
@@ -396,7 +405,7 @@ def start_monitor(application, chat_id):
         except Exception as exc:
             log.exception("Market monitor failed")
 
-            if not state.get("data_error_sent"):
+            if state_loaded and not state.get("data_error_sent"):
                 sent = await send(
                     context,
                     chat_id,
@@ -417,7 +426,7 @@ def start_monitor(application, chat_id):
 
     application.job_queue.run_repeating(
         monitor,
-        interval=60,
+        interval=15,
         first=10,
         name="gold-market-monitor"
     )
