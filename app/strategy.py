@@ -1,4 +1,3 @@
-
 import pandas as pd
 from zoneinfo import ZoneInfo
 
@@ -6,7 +5,7 @@ ATR_PERIOD = 14
 SWING_LOOKBACK = 7
 CANDLE_MINUTES = 5
 
-MIN_SCORE = 80
+MIN_SCORE = 60
 
 STOP_BUFFER_ATR = 0.12
 MIN_STOP_ATR = 0.20
@@ -124,27 +123,42 @@ def _session_info(timestamp):
     if 8 <= new_york.hour < 17:
         active.append("نیویورک")
 
-    session = " + ".join(active) if active else "خارج از ساعات اصلی سشن‌ها"
+    session = (
+        " + ".join(active)
+        if active
+        else "خارج از ساعات اصلی سشن‌ها"
+    )
+
     return session, preferred
 
 
 def _calculate_risk_levels(d, side, entry, atr):
+    if pd.isna(atr) or atr <= 0:
+        return None
+
     recent = d.iloc[-SWING_LOOKBACK:]
     signal = d.iloc[-1]
     buffer = STOP_BUFFER_ATR * atr
 
     if side == "BUY":
-        anchor = min(float(signal["low"]), float(recent["low"].min()))
+        anchor = min(
+            float(signal["low"]),
+            float(recent["low"].min())
+        )
         stop = anchor - buffer
         risk = entry - stop
         anchor_type = "پشت کف کندل و ساختار اخیر"
+
     else:
-        anchor = max(float(signal["high"]), float(recent["high"].max()))
+        anchor = max(
+            float(signal["high"]),
+            float(recent["high"].max())
+        )
         stop = anchor + buffer
         risk = stop - entry
         anchor_type = "پشت سقف کندل و ساختار اخیر"
 
-    if atr <= 0 or risk <= 0:
+    if risk <= 0:
         return None
 
     risk_atr = risk / atr
@@ -187,6 +201,7 @@ def _range_info(d, atr):
 
 def range_alert(df):
     d = _prepare_closed_data(df)
+
     if d is None:
         return None
 
@@ -207,7 +222,10 @@ def range_alert(df):
             "side": "BUY",
             "level": r["high"],
             "time": str(last["datetime"]),
-            "message": "قیمت به سقف محدوده نزدیک شده؛ احتمال شکست صعودی را زیر نظر بگیر.",
+            "message": (
+                "قیمت به سقف محدوده نزدیک شده؛ "
+                "احتمال شکست صعودی را زیر نظر بگیر."
+            ),
         }
 
     if r["near_low"]:
@@ -215,7 +233,10 @@ def range_alert(df):
             "side": "SELL",
             "level": r["low"],
             "time": str(last["datetime"]),
-            "message": "قیمت به کف محدوده نزدیک شده؛ احتمال شکست نزولی را زیر نظر بگیر.",
+            "message": (
+                "قیمت به کف محدوده نزدیک شده؛ "
+                "احتمال شکست نزولی را زیر نظر بگیر."
+            ),
         }
 
     return None
@@ -223,9 +244,11 @@ def range_alert(df):
 
 def _retracement_bonus(d, side, atr):
     """
-    پولبک حدود ۴۰ تا ۶۰ درصدی فقط امتیاز کمکی دارد.
-    نبود این الگو مانع صدور سیگنال نمی‌شود.
+    امتیاز کمکی برای عمق پولبک.
+    این محاسبه تقریبی است و به‌تنهایی
+    پیاده‌سازی کامل روش ۶۰/۴۰ پورصمدی یا ال بروکس نیست.
     """
+
     recent = d.iloc[-13:-1]
 
     swing_high = float(recent["high"].max())
@@ -253,6 +276,7 @@ def _retracement_bonus(d, side, atr):
 
 def analyze(df):
     d = _prepare_closed_data(df)
+
     if d is None:
         return None
 
@@ -263,6 +287,7 @@ def analyze(df):
     prev2 = d.iloc[-3]
 
     atr = float(last["atr"])
+
     if pd.isna(atr) or atr <= 0:
         return None
 
@@ -279,6 +304,7 @@ def analyze(df):
 
     score_buy = 0
     score_sell = 0
+
     reasons_buy = []
     reasons_sell = []
 
@@ -289,10 +315,11 @@ def analyze(df):
     upper_wick = high - max(close, op)
     lower_wick = min(close, op) - low
 
-    # 1. جهت EMAها: فقط عامل کمکی
+    # 1. جهت EMAها؛ عامل کمکی
     if ema20 > ema60:
         score_buy += 6
         reasons_buy.append("چیدمان صعودی EMA20 و EMA60")
+
     elif ema20 < ema60:
         score_sell += 6
         reasons_sell.append("چیدمان نزولی EMA20 و EMA60")
@@ -301,6 +328,7 @@ def analyze(df):
     if last["ema20"] > prev["ema20"]:
         score_buy += 6
         reasons_buy.append("شیب صعودی EMA20")
+
     elif last["ema20"] < prev["ema20"]:
         score_sell += 6
         reasons_sell.append("شیب نزولی EMA20")
@@ -316,12 +344,14 @@ def analyze(df):
 
     # 4. شکست محدوده ۲۰ کندل قبلی
     recent = d.iloc[-21:-1]
+
     range_high = float(recent["high"].max())
     range_low = float(recent["low"].min())
 
     if close > range_high:
         score_buy += 25
         reasons_buy.append("بسته‌شدن کندل بالای سقف محدوده")
+
         if bullish and body >= 0.40 * atr:
             score_buy += 10
             reasons_buy.append("کندل شکست دارای بدنه مناسب است")
@@ -329,11 +359,14 @@ def analyze(df):
     elif high > range_high and close <= range_high:
         if upper_wick >= max(body * 0.6, 0.10 * atr):
             score_sell += 18
-            reasons_sell.append("نفوذ به سقف و برگشت داخل محدوده؛ احتمال شکست کاذب")
+            reasons_sell.append(
+                "نفوذ به سقف و برگشت داخل محدوده؛ احتمال شکست کاذب"
+            )
 
     if close < range_low:
         score_sell += 25
         reasons_sell.append("بسته‌شدن کندل زیر کف محدوده")
+
         if bearish and body >= 0.40 * atr:
             score_sell += 10
             reasons_sell.append("کندل شکست دارای بدنه مناسب است")
@@ -341,7 +374,9 @@ def analyze(df):
     elif low < range_low and close >= range_low:
         if lower_wick >= max(body * 0.6, 0.10 * atr):
             score_buy += 18
-            reasons_buy.append("نفوذ به کف و برگشت داخل محدوده؛ احتمال شکست کاذب")
+            reasons_buy.append(
+                "نفوذ به کف و برگشت داخل محدوده؛ احتمال شکست کاذب"
+            )
 
     # 5. کندل قدرتمند
     if bullish and body >= 0.45 * atr:
@@ -381,7 +416,8 @@ def analyze(df):
 
     # 9. بازگشت پس از دو کندل مخالف
     if (
-        bullish and close > prev["high"]
+        bullish
+        and close > prev["high"]
         and prev["close"] < prev["open"]
         and prev2["close"] < prev2["open"]
     ):
@@ -389,7 +425,8 @@ def analyze(df):
         reasons_buy.append("بازگشت صعودی پس از دو کندل مخالف")
 
     if (
-        bearish and close < prev["low"]
+        bearish
+        and close < prev["low"]
         and prev["close"] > prev["open"]
         and prev2["close"] > prev2["open"]
     ):
@@ -399,29 +436,38 @@ def analyze(df):
     # 10. امتیاز کمکی پولبک ۶۰/۴۰
     bonus, reason = _retracement_bonus(d, "BUY", atr)
     score_buy += bonus
+
     if reason:
         reasons_buy.append(reason)
 
     bonus, reason = _retracement_bonus(d, "SELL", atr)
     score_sell += bonus
+
     if reason:
         reasons_sell.append(reason)
 
-    # 11. ساعت معاملاتی
+    # 11. ساعت معاملاتی منتخب
     session, preferred = _session_info(last["datetime"])
 
     if preferred:
         if score_buy > score_sell:
             score_buy += 5
             reasons_buy.append("ساعت معاملاتی منتخب ایران")
+
         elif score_sell > score_buy:
             score_sell += 5
             reasons_sell.append("ساعت معاملاتی منتخب ایران")
 
     if score_buy > score_sell:
-        side, score, reasons = "BUY", score_buy, reasons_buy
+        side = "BUY"
+        score = score_buy
+        reasons = reasons_buy
+
     elif score_sell > score_buy:
-        side, score, reasons = "SELL", score_sell, reasons_sell
+        side = "SELL"
+        score = score_sell
+        reasons = reasons_sell
+
     else:
         return None
 
@@ -431,15 +477,22 @@ def analyze(df):
     entry = close
     direction = 1 if side == "BUY" else -1
 
-    risk_data = _calculate_risk_levels(d, side, entry, atr)
+    risk_data = _calculate_risk_levels(
+        d, side, entry, atr
+    )
+
     if risk_data is None:
         return None
 
-    targets = _calculate_targets(entry, direction, risk_data["risk"])
+    targets = _calculate_targets(
+        entry, direction, risk_data["risk"]
+    )
 
     reasons = list(reasons)
     reasons.append(f"سشن: {session}")
-    reasons.append(f"ریسک حد ضرر: {risk_data['risk_atr']:.2f} ATR")
+    reasons.append(
+        f"ریسک حد ضرر: {risk_data['risk_atr']:.2f} ATR"
+    )
     reasons.append("اهداف بر اساس نسبت ریسک به بازده ۱ تا ۴")
 
     return {
@@ -465,10 +518,12 @@ def analyze(df):
 
 def continuation_strength(df, trade):
     d = _prepare_closed_data(df)
+
     if d is None or not trade:
         return False
 
     d = _add_indicators(d)
+
     last = d.iloc[-1]
     prev = d.iloc[-2]
 
@@ -495,10 +550,12 @@ def continuation_strength(df, trade):
 
 def reversal_level(df, trade):
     d = _prepare_closed_data(df)
+
     if d is None or not trade:
         return 0
 
     d = _add_indicators(d)
+
     last = d.iloc[-1]
     prev = d.iloc[-2]
 
@@ -508,19 +565,26 @@ def reversal_level(df, trade):
     if direction == 1:
         if last["close"] < last["ema20"]:
             against += 1
+
         if last["ema20"] < prev["ema20"]:
             against += 1
+
         if last["close"] < d.iloc[-6:-1]["low"].min():
             against += 1
+
         if last["close"] < last["ema60"]:
             against += 1
+
     else:
         if last["close"] > last["ema20"]:
             against += 1
+
         if last["ema20"] > prev["ema20"]:
             against += 1
+
         if last["close"] > d.iloc[-6:-1]["high"].max():
             against += 1
+
         if last["close"] > last["ema60"]:
             against += 1
 
