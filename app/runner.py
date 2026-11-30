@@ -50,12 +50,11 @@ def start_monitor(application, chat_id):
                 return
 
             bar = closed.iloc[-1]
+
             bar_time = str(bar["datetime"])
 
             if state.get("last_processed_bar_time") == bar_time:
                 return
-
-            state["last_processed_bar_time"] = bar_time
 
             high = float(bar["high"])
             low = float(bar["low"])
@@ -79,29 +78,8 @@ def start_monitor(application, chat_id):
                     else high >= active_stop
                 )
 
-                if stop_hit:
-                    reason = (
-                        "حد ضرر شناور"
-                        if trade.get("trailing_stop") is not None
-                        else "حد ضرر اولیه"
-                    )
+                reached_targets = []
 
-                    await send(
-                        context,
-                        chat_id,
-                        f"⛔ {reason} لمس شد.\n"
-                        f"سطح: {fmt(active_stop)}\n"
-                        f"بازه کندل: {fmt(low)} تا {fmt(high)}\n"
-                        "پایش معامله پایان یافت. وضعیت واقعی اجرا را بررسی کن."
-                    )
-
-                    state["trade"] = None
-                    state["last_alert_level"] = 0
-                    state["last_tp"] = 0
-                    save_state(state)
-                    return
-
-                # بررسی تارگت‌ها
                 for n in range(1, 5):
                     if state.get("last_tp", 0) >= n:
                         continue
@@ -114,32 +92,113 @@ def start_monitor(application, chat_id):
                         else low <= target
                     )
 
-                    if not reached:
-                        continue
+                    if reached:
+                        reached_targets.append(n)
+
+                # اگر حد ضرر و تارگت در یک کندل لمس شده باشند،
+                # ترتیب برخورد از OHLC مشخص نیست.
+                if stop_hit and reached_targets:
+                    sent = await send(
+                        context,
+                        chat_id,
+                        "⚠️ ابهام در نتیجه کندل\n\n"
+                        "در همین کندل، هم محدوده حد ضرر و هم "
+                        "حداقل یک تارگت لمس شده است.\n"
+                        f"حد ضرر: {fmt(active_stop)}\n"
+                        f"تارگت‌های لمس‌شده: "
+                        f"{', '.join('TP' + str(n) for n in reached_targets)}\n"
+                        f"بازه کندل: {fmt(low)} تا {fmt(high)}\n\n"
+                        "ترتیب برخورد از اطلاعات این کندل مشخص نیست. "
+                        "نمودار یک‌دقیقه‌ای و وضعیت واقعی معامله را بررسی کن.\n"
+                        "ربات فعلاً معامله را باز نگه می‌دارد."
+                    )
+
+                    if not sent:
+                        return
+
+                    state["last_processed_bar_time"] = bar_time
+                    save_state(state)
+                    return
+
+                # فقط حد ضرر لمس شده است
+                if stop_hit:
+                    reason = (
+                        "حد ضرر شناور"
+                        if trade.get("trailing_stop") is not None
+                        else "حد ضرر اولیه"
+                    )
+
+                    sent = await send(
+                        context,
+                        chat_id,
+                        f"⛔ {reason} لمس شد.\n"
+                        f"سطح: {fmt(active_stop)}\n"
+                        f"بازه کندل: {fmt(low)} تا {fmt(high)}\n\n"
+                        "پایش معامله آزمایشی پایان یافت. "
+                        "وضعیت واقعی اجرا را بررسی کن."
+                    )
+
+                    if not sent:
+                        return
+
+                    state["trade"] = None
+                    state["last_alert_level"] = 0
+                    state["last_tp"] = 0
+                    state["last_processed_bar_time"] = bar_time
+                    save_state(state)
+                    return
+
+                # چند تارگت در یک کندل لمس شده‌اند
+                if len(reached_targets) > 1:
+                    highest = max(reached_targets)
+
+                    sent = await send(
+                        context,
+                        chat_id,
+                        "🎯 چند تارگت در یک کندل لمس شدند.\n\n"
+                        f"تارگت‌ها: "
+                        f"{', '.join('TP' + str(n) for n in reached_targets)}\n"
+                        f"بالاترین سطح: TP{highest}\n\n"
+                        "ترتیب دقیق رسیدن به تارگت‌ها مشخص نیست. "
+                        "قبل از تصمیم به ادامه معامله، نمودار را بررسی کن."
+                    )
+
+                    if not sent:
+                        return
+
+                    state["last_tp"] = highest
+
+                # یک تارگت لمس شده است
+                elif len(reached_targets) == 1:
+                    n = reached_targets[0]
+                    target = float(trade[f"tp{n}"])
 
                     strong = continuation_strength(df, trade)
 
                     if n == 1:
                         advice = (
-                            "به ۱:۱ رسیدی. می‌توانی بخشی از سود را ذخیره کنی "
-                            "و با حفظ حد ضرر، باقی معامله را مدیریت کنی."
+                            "به نسبت ۱:۱ رسیدی. "
+                            "می‌توانی بخشی از سود را ذخیره کنی "
+                            "و باقی معامله را مدیریت کنی."
                         )
                     elif n == 2:
                         advice = (
-                            "به ۱:۲ رسیدی. سود را بررسی کن؛ "
-                            "اگر قدرت حرکت حفظ شده، ادامه معامله ممکن است."
+                            "به نسبت ۱:۲ رسیدی. "
+                            "اگر قدرت حرکت حفظ شده، ادامه معامله را بررسی کن."
                         )
                     else:
                         advice = (
-                            "قدرت حرکت هنوز مناسب است؛ "
-                            "می‌توانی ادامه تا تارگت بعدی را بررسی کنی."
+                            "کندل‌ها هنوز قدرت مناسبی دارند؛ "
+                            "ادامه تا تارگت بعدی قابل بررسی است."
                             if strong
                             else
-                            "قدرت ادامه حرکت ضعیف شده؛ "
+                            "قدرت حرکت ضعیف شده؛ "
                             "ذخیره سود را جدی بررسی کن."
                         )
 
-                    message = (
+                    sent = await send(
+                        context,
+                        chat_id,
                         f"🎯 تارگت TP{n} لمس شد.\n"
                         f"سطح هدف: {fmt(target)}\n"
                         f"بازه کندل: {fmt(low)} تا {fmt(high)}\n\n"
@@ -147,28 +206,29 @@ def start_monitor(application, chat_id):
                         "ربات معامله را نمی‌بندد."
                     )
 
-                    sent = await send(context, chat_id, message)
+                    if not sent:
+                        return
 
-                    if sent:
-                        state["last_tp"] = n
+                    state["last_tp"] = n
 
-                        if n >= 1:
-                            trade["tp1_reached"] = True
-
-                # انتقال حد ضرر به نقطه ورود پس از TP1
+                # بعد از TP1، حد ضرر پیشنهادی به نقطه ورود منتقل می‌شود
                 if state.get("last_tp", 0) >= 1:
                     entry = float(trade["entry"])
                     old_trail = trade.get("trailing_stop")
 
                     if old_trail is None:
                         trade["trailing_stop"] = entry
+
                     elif direction == 1:
                         trade["trailing_stop"] = max(
-                            float(old_trail), entry
+                            float(old_trail),
+                            entry
                         )
+
                     else:
                         trade["trailing_stop"] = min(
-                            float(old_trail), entry
+                            float(old_trail),
+                            entry
                         )
 
                 # بعد از TP2، حد ضرر شناور با فاصله ATR
@@ -176,16 +236,18 @@ def start_monitor(application, chat_id):
                     atr = float(trade["atr"])
                     candidate = close - direction * atr
 
-                    old_trail = trade.get("trailing_stop")
+                    old_trail = float(trade["trailing_stop"])
 
                     if direction == 1:
+                        candidate = min(candidate, close)
                         trade["trailing_stop"] = max(
-                            float(old_trail),
+                            old_trail,
                             candidate
                         )
                     else:
+                        candidate = max(candidate, close)
                         trade["trailing_stop"] = min(
-                            float(old_trail),
+                            old_trail,
                             candidate
                         )
 
@@ -205,15 +267,19 @@ def start_monitor(application, chat_id):
                         context,
                         chat_id,
                         f"{messages[level]}\n"
-                        f"جهت معامله: {'خرید' if direction == 1 else 'فروش'}\n"
+                        f"جهت معامله: "
+                        f"{'خرید' if direction == 1 else 'فروش'}\n"
                         f"قیمت: {fmt(close)}\n\n"
                         "ذخیره سود یا خروج را بررسی کن.\n"
                         "ربات سفارش را خودکار نمی‌بندد."
                     )
 
-                    if sent:
-                        state["last_alert_level"] = level
+                    if not sent:
+                        return
 
+                    state["last_alert_level"] = level
+
+                state["last_processed_bar_time"] = bar_time
                 save_state(state)
                 return
 
@@ -230,11 +296,14 @@ def start_monitor(application, chat_id):
                         "👀 هشدار آماده‌باش شکست رنج\n\n"
                         f'{alert["message"]}\n'
                         f'سطح محدوده: {fmt(alert["level"])}\n'
-                        "این هشدار ورود نیست؛ منتظر نشانه معتبر شکست باش."
+                        "این هشدار ورود نیست؛ "
+                        "منتظر نشانه معتبر شکست باش."
                     )
 
-                    if sent:
-                        state["last_range_alert_key"] = key
+                    if not sent:
+                        return
+
+                    state["last_range_alert_key"] = key
 
             # بررسی سیگنال ورود
             signal = analyze(df)
@@ -258,15 +327,19 @@ def start_monitor(application, chat_id):
                         f'🎯 TP4 (۱:۴): {fmt(signal["tp4"])}\n\n'
                         f'امتیاز کیفیت: {signal["score"]}/100\n'
                         f'دلایل: {"، ".join(signal["reasons"])}\n\n'
-                        "⚠️ هشدار آزمایشی است؛ سفارش خودکار ثبت نمی‌شود."
+                        "⚠️ هشدار آزمایشی است؛ "
+                        "سفارش خودکار ثبت نمی‌شود."
                     )
 
-                    if sent:
-                        state["last_signal_key"] = key
-                        state["trade"] = signal
-                        state["last_alert_level"] = 0
-                        state["last_tp"] = 0
+                    if not sent:
+                        return
 
+                    state["last_signal_key"] = key
+                    state["trade"] = signal
+                    state["last_alert_level"] = 0
+                    state["last_tp"] = 0
+
+            state["last_processed_bar_time"] = bar_time
             save_state(state)
 
         except Exception as exc:
