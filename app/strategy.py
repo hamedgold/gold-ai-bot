@@ -6,6 +6,8 @@ ATR_PERIOD = 14
 SWING_LOOKBACK = 7
 CANDLE_MINUTES = 5
 
+MIN_SCORE = 80
+
 STOP_BUFFER_ATR = 0.15
 MIN_STOP_ATR = 0.25
 MAX_STOP_ATR = 2.00
@@ -28,11 +30,6 @@ def _ema(series, period):
 
 
 def _prepare_closed_data(df):
-    """
-    فقط کندل‌هایی را نگه می‌دارد که زمان پایانشان گذشته باشد.
-    زمان دریافتی Twelve Data به‌عنوان زمان شروع کندل در نظر گرفته می‌شود.
-    """
-
     if df is None or len(df) < 70:
         return None
 
@@ -63,7 +60,6 @@ def _prepare_closed_data(df):
         .reset_index(drop=True)
     )
 
-    # حذف فقط کندل واقعاً در حال تشکیل
     now = pd.Timestamp.now(tz="UTC")
 
     candle_end = (
@@ -76,7 +72,6 @@ def _prepare_closed_data(df):
     if len(d) < 70:
         return None
 
-    # حذف کندل‌های دارای محدوده قیمت نامعتبر
     invalid = (
         (d["high"] < d["low"])
         | (d["high"] < d["open"])
@@ -116,11 +111,6 @@ def _add_indicators(df):
 
 
 def _session_info(timestamp):
-    """
-    تشخیص سشن‌ها با ساعت محلی هر بازار.
-    تغییر ساعت تابستانی لندن و نیویورک خودکار اعمال می‌شود.
-    """
-
     timestamp = pd.Timestamp(timestamp)
 
     if timestamp.tzinfo is None:
@@ -196,7 +186,6 @@ def _calculate_risk_levels(d, side, entry, atr):
 
     risk_atr = risk / atr
 
-    # حد ضرر بیش از حد کوچک یا بزرگ پذیرفته نمی‌شود.
     if risk_atr < MIN_STOP_ATR:
         return None
 
@@ -318,7 +307,7 @@ def analyze(df):
     reasons_buy = []
     reasons_sell = []
 
-    # 1. چیدمان EMAها؛ فقط عامل کمکی
+    # 1. چیدمان EMAها؛ عامل کمکی
     if ema20 > ema60:
         score_buy += 8
         reasons_buy.append("چیدمان صعودی EMA20 و EMA60")
@@ -364,12 +353,10 @@ def analyze(df):
     upper_wick = high - max(close, op)
     lower_wick = min(close, op) - low
 
-    # شکست سقف
     if close > range_high:
         score_buy += 25
         reasons_buy.append("شکست و بسته‌شدن بالای سقف محدوده")
 
-    # شکست کاذب سقف
     elif (
         high > range_high
         and close <= range_high
@@ -378,12 +365,10 @@ def analyze(df):
         score_sell += 12
         reasons_sell.append("رد قیمت از سقف؛ احتمال شکست کاذب")
 
-    # شکست کف
     if close < range_low:
         score_sell += 25
         reasons_sell.append("شکست و بسته‌شدن زیر کف محدوده")
 
-    # شکست کاذب کف
     elif (
         low < range_low
         and close >= range_low
@@ -402,36 +387,20 @@ def analyze(df):
         reasons_sell.append("کندل نزولی قدرتمند")
 
     # 6. پولبک و برگشت EMA20
-    if (
-        close > ema20
-        and low <= ema20
-        and bullish
-    ):
+    if close > ema20 and low <= ema20 and bullish:
         score_buy += 20
         reasons_buy.append("پولبک و واکنش صعودی به EMA20")
 
-    if (
-        close < ema20
-        and high >= ema20
-        and bearish
-    ):
+    if close < ema20 and high >= ema20 and bearish:
         score_sell += 20
         reasons_sell.append("پولبک و واکنش نزولی به EMA20")
 
-    # 7. واکنش EMA60؛ امتیاز کمکی، نه شرط ورود
-    if (
-        low <= ema60
-        and close > ema60
-        and bullish
-    ):
+    # 7. واکنش EMA60؛ عامل کمکی
+    if low <= ema60 and close > ema60 and bullish:
         score_buy += 12
         reasons_buy.append("واکنش صعودی قیمت به EMA60")
 
-    if (
-        high >= ema60
-        and close < ema60
-        and bearish
-    ):
+    if high >= ema60 and close < ema60 and bearish:
         score_sell += 12
         reasons_sell.append("واکنش نزولی قیمت به EMA60")
 
@@ -497,8 +466,8 @@ def analyze(df):
     else:
         return None
 
-    # امتیاز کیفیت، احتمال برد نیست.
-    if score < 55:
+    # حداقل امتیاز لازم برای سیگنال
+    if score < MIN_SCORE:
         return None
 
     entry = close
