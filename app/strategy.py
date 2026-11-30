@@ -1,9 +1,10 @@
+
 import pandas as pd
 from zoneinfo import ZoneInfo
 
 ATR_PERIOD = 14
 SWING_LOOKBACK = 7
-CANDLE_MINUTES = 5
+CANDLE_MINUTES = 1
 
 MIN_SCORE = 60
 
@@ -46,15 +47,17 @@ def _prepare_closed_data(df):
         d[col] = pd.to_numeric(d[col], errors="coerce")
 
     d = d.dropna(subset=required)
+
     d = (
         d.sort_values("datetime")
         .drop_duplicates(subset=["datetime"], keep="last")
         .reset_index(drop=True)
     )
 
-    # فرض: زمان Twelve Data زمان شروع کندل است.
+    # زمان دریافتی Twelve Data زمان شروع کندل فرض می‌شود.
     now = pd.Timestamp.now(tz="UTC")
-    candle_end = d["datetime"] + pd.Timedelta(minutes=CANDLE_MINUTES)
+    candle_end = d["datetime"] + pd.Timedelta(minutes=1)
+
     d = d.loc[candle_end <= now].reset_index(drop=True)
 
     if len(d) < 70:
@@ -91,6 +94,7 @@ def _add_indicators(df):
     ).max(axis=1)
 
     d["atr"] = true_range.rolling(ATR_PERIOD).mean()
+
     return d
 
 
@@ -105,6 +109,7 @@ def _session_info(timestamp):
     iran_time = timestamp.tz_convert(IRAN_TZ)
     iran_minutes = iran_time.hour * 60 + iran_time.minute
 
+    # هر دو بازه تهران امتیاز تشویقی مستقل دارند.
     preferred = (
         10 * 60 + 30 <= iran_minutes < 13 * 60 + 30
         or 16 * 60 <= iran_minutes < 18 * 60 + 30
@@ -118,8 +123,10 @@ def _session_info(timestamp):
 
     if 9 <= tokyo.hour < 18:
         active.append("آسیا")
+
     if 8 <= london.hour < 17:
         active.append("لندن")
+
     if 8 <= new_york.hour < 17:
         active.append("نیویورک")
 
@@ -145,6 +152,7 @@ def _calculate_risk_levels(d, side, entry, atr):
             float(signal["low"]),
             float(recent["low"].min())
         )
+
         stop = anchor - buffer
         risk = entry - stop
         anchor_type = "پشت کف کندل و ساختار اخیر"
@@ -154,6 +162,7 @@ def _calculate_risk_levels(d, side, entry, atr):
             float(signal["high"]),
             float(recent["high"].max())
         )
+
         stop = anchor + buffer
         risk = stop - entry
         anchor_type = "پشت سقف کندل و ساختار اخیر"
@@ -187,6 +196,7 @@ def _range_info(d, atr):
     high = float(recent["high"].max())
     low = float(recent["low"].min())
     width = high - low
+
     close = float(d.iloc[-1]["close"])
     distance = 0.35 * atr
 
@@ -206,6 +216,7 @@ def range_alert(df):
         return None
 
     d = _add_indicators(d)
+
     last = d.iloc[-1]
     atr = float(last["atr"])
 
@@ -244,9 +255,9 @@ def range_alert(df):
 
 def _retracement_bonus(d, side, atr):
     """
-    امتیاز کمکی برای عمق پولبک.
-    این محاسبه تقریبی است و به‌تنهایی
-    پیاده‌سازی کامل روش ۶۰/۴۰ پورصمدی یا ال بروکس نیست.
+    امتیاز کمکی عمق پولبک.
+    این یک معیار تقریبی است و ادعای اجرای کامل
+    روش اختصاصی پورصمدی یا ال بروکس را ندارد.
     """
 
     recent = d.iloc[-13:-1]
@@ -258,15 +269,27 @@ def _retracement_bonus(d, side, atr):
     if swing_size < 1.2 * atr:
         return 0, None
 
-    close = float(d.iloc[-1]["close"])
+    last = d.iloc[-1]
+    prev = d.iloc[-2]
+
+    close = float(last["close"])
+    bullish = close > float(last["open"])
+    bearish = close < float(last["open"])
 
     if side == "BUY":
+        if not bullish or close <= float(prev["close"]):
+            return 0, None
+
         retracement = (swing_high - close) / swing_size
+
     else:
+        if not bearish or close >= float(prev["close"]):
+            return 0, None
+
         retracement = (close - swing_low) / swing_size
 
     if 0.35 <= retracement <= 0.65:
-        return 6, "عمق پولبک نزدیک به محدوده ۶۰/۴۰"
+        return 6, "عمق پولبک در محدوده مناسب"
 
     if 0.25 <= retracement <= 0.75:
         return 3, "عمق پولبک قابل قبول"
@@ -315,7 +338,7 @@ def analyze(df):
     upper_wick = high - max(close, op)
     lower_wick = min(close, op) - low
 
-    # 1. جهت EMAها؛ عامل کمکی
+    # 1. جهت EMAها؛ فقط عامل کمکی
     if ema20 > ema60:
         score_buy += 6
         reasons_buy.append("چیدمان صعودی EMA20 و EMA60")
@@ -387,7 +410,7 @@ def analyze(df):
         score_sell += 15
         reasons_sell.append("کندل نزولی قدرتمند")
 
-    # 6. پولبک و برگشت EMA20
+    # 6. پولبک و واکنش به EMA20
     if close > ema20 and low <= ema20 and bullish:
         score_buy += 15
         reasons_buy.append("پولبک و واکنش صعودی به EMA20")
@@ -433,7 +456,7 @@ def analyze(df):
         score_sell += 10
         reasons_sell.append("بازگشت نزولی پس از دو کندل مخالف")
 
-    # 10. امتیاز کمکی پولبک ۶۰/۴۰
+    # 10. امتیاز کمکی عمق پولبک
     bonus, reason = _retracement_bonus(d, "BUY", atr)
     score_buy += bonus
 
@@ -446,17 +469,17 @@ def analyze(df):
     if reason:
         reasons_sell.append(reason)
 
-    # 11. ساعت معاملاتی منتخب
+    # 11. دو بازه تشویقی تهران؛ هر بازه مثبت ۵
     session, preferred = _session_info(last["datetime"])
 
     if preferred:
         if score_buy > score_sell:
             score_buy += 5
-            reasons_buy.append("ساعت معاملاتی منتخب ایران")
+            reasons_buy.append("۵ امتیاز تشویقی ساعت منتخب تهران")
 
         elif score_sell > score_buy:
             score_sell += 5
-            reasons_sell.append("ساعت معاملاتی منتخب ایران")
+            reasons_sell.append("۵ امتیاز تشویقی ساعت منتخب تهران")
 
     if score_buy > score_sell:
         side = "BUY"
