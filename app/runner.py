@@ -85,14 +85,22 @@ def start_monitor(application, chat_id):
                 .reset_index(drop=True)
             )
 
-            # فعلاً آخرین کندل حذف می‌شود تا فقط کندل بسته‌شده بررسی شود.
-            # در اصلاح data/strategy این منطق به تشخیص زمان واقعی کندل تبدیل می‌شود.
-            closed = df.iloc[:-1].copy().reset_index(drop=True)
+            # strategy.py خودش کندل در حال تشکیل را تشخیص می‌دهد.
+            # اینجا دیگر آخرین ردیف را حذف نمی‌کنیم.
 
-            if len(closed) < 71:
+            closed = df.copy()
+
+            bar_time = None
+
+            # برای جلوگیری از پردازش تکراری، آخرین کندل بسته‌شده را پیدا می‌کنیم.
+            from app.strategy import _prepare_closed_data
+
+            checked = _prepare_closed_data(closed)
+
+            if checked is None or checked.empty:
                 return
 
-            bar = closed.iloc[-1]
+            bar = checked.iloc[-1]
             bar_time = str(bar["datetime"])
 
             if state.get("last_processed_bar_time") == bar_time:
@@ -145,14 +153,13 @@ def start_monitor(application, chat_id):
                         context,
                         chat_id,
                         "⚠️ ابهام در نتیجه کندل\n\n"
-                        "در یک کندل هم محدوده حد ضرر و هم "
-                        "حداقل یک تارگت لمس شده است.\n"
+                        "در یک کندل هم حد ضرر و هم تارگت لمس شده‌اند.\n"
                         f"حد ضرر: {fmt(active_stop)}\n"
                         f"تارگت‌های لمس‌شده: "
                         f"{', '.join('TP' + str(n) for n in reached_targets)}\n"
                         f"بازه کندل: {fmt(low)} تا {fmt(high)}\n\n"
                         "ترتیب برخورد از اطلاعات کندل مشخص نیست. "
-                        "برای ثبت محافظه‌کارانه، پایش این معامله پایان می‌یابد؛ "
+                        "برای ثبت محافظه‌کارانه پایش این معامله پایان می‌یابد. "
                         "نتیجه واقعی را روی نمودار بررسی کن.\n"
                         "ربات هیچ سفارشی اجرا نمی‌کند."
                     )
@@ -198,12 +205,6 @@ def start_monitor(application, chat_id):
                 # گزارش تارگت‌ها
                 if reached_targets:
                     highest = max(reached_targets)
-                    target_lines = []
-
-                    for n in reached_targets:
-                        target_lines.append(
-                            f"TP{n}: {fmt(trade[f'tp{n}'])}"
-                        )
 
                     if len(reached_targets) == 1:
                         n = highest
@@ -231,7 +232,7 @@ def start_monitor(application, chat_id):
                             )
 
                         message = (
-                            f"🎯 تارگت TP{n} لمس شد.\n\n"
+                            f"🎯 تارگت TP{n} لمس شد.\n"
                             f"سطح هدف: {fmt(trade[f'tp{n}'])}\n"
                             f"بازه کندل: {fmt(low)} تا {fmt(high)}\n\n"
                             f"{advice}\n"
@@ -239,12 +240,17 @@ def start_monitor(application, chat_id):
                         )
 
                     else:
+                        lines = [
+                            f"TP{n}: {fmt(trade[f'tp{n}'])}"
+                            for n in reached_targets
+                        ]
+
                         message = (
                             "🎯 چند تارگت در یک کندل لمس شدند.\n\n"
-                            + "\n".join(target_lines)
-                            + f"\n\nبالاترین تارگت لمس‌شده: TP{highest}\n"
-                            "ترتیب دقیق رسیدن به تارگت‌ها از کندل مشخص نیست.\n"
-                            "نمودار را بررسی کن؛ ربات معامله را نمی‌بندد."
+                            + "\n".join(lines)
+                            + f"\n\nبالاترین تارگت: TP{highest}\n"
+                            "ترتیب دقیق رسیدن به تارگت‌ها مشخص نیست.\n"
+                            "ربات معامله را نمی‌بندد."
                         )
 
                     sent = await send(context, chat_id, message)
