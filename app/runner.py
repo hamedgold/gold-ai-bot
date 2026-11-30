@@ -97,10 +97,11 @@ def start_monitor(application, chat_id):
 
         try:
             state = load_state()
-            state_loaded = True
 
             if not isinstance(state, dict):
                 raise ValueError("Invalid state format")
+
+            state_loaded = True
 
             df = await asyncio.to_thread(fetch_gold_bars)
 
