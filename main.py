@@ -1,5 +1,7 @@
+
 import os
 import logging
+
 from telegram.ext import Application, CommandHandler
 from app.runner import start_monitor
 
@@ -7,45 +9,76 @@ logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
 )
+
 log = logging.getLogger("gold-ai")
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
+API_KEY = os.getenv("TWELVEDATA_API_KEY")
+
 
 async def start(update, context):
     await update.message.reply_text(
         "سلام! ربات پایش طلای جهانی آماده است.\n"
-        "فعلاً فقط هشدار و تحلیل آزمایشی می‌فرستد و معامله واقعی باز نمی‌کند.\n\n"
+        "این ربات فقط تحلیل و هشدار آزمایشی ارسال می‌کند "
+        "و هیچ معامله واقعی باز نمی‌کند.\n\n"
         "/status — وضعیت ربات\n"
         "/help — راهنما"
     )
 
+
 async def help_cmd(update, context):
     await update.message.reply_text(
-        "این نسخه برای آزمایش و ارسال هشدار است.\n"
-        "نماد: XAU/USD | تایم‌فریم: ۵ دقیقه\n"
-        "سیگنال فقط با امتیاز ۸۰ به بالا صادر می‌شود.\n"
-        "هشدار برگشت روند چهار سطح دارد و مدیریت حد سود تا TP4 و ادامه شناور را بررسی می‌کند.\n"
-        "برای جلوگیری از ریسک، اتصال به حساب معاملاتی و اجرای خودکار سفارش در این نسخه وجود ندارد."
+        "راهنمای ربات پایش طلای جهانی\n\n"
+        "نماد: XAU/USD\n"
+        "تایم‌فریم: ۱ دقیقه\n"
+        "حداقل امتیاز سیگنال: ۶۰ از ۱۰۰\n"
+        "تحلیل و هشدار در تمام ساعات بازار انجام می‌شود.\n"
+        "دو بازه زمانی تهران ۱۰:۳۰ تا ۱۳:۳۰ و "
+        "۱۶:۰۰ تا ۱۸:۳۰ امتیاز کمکی دارند.\n\n"
+        "هشدار شکست رنج، هشدار برگشت روند، "
+        "حد ضرر و اهداف TP1 تا TP4 بررسی می‌شوند.\n\n"
+        "این ربات فقط هشدار می‌دهد؛ "
+        "اتصال به حساب معاملاتی و اجرای خودکار سفارش ندارد."
     )
+
 
 async def status(update, context):
     await update.message.reply_text(
         "وضعیت: فعال\n"
-        "داده بازار: " + ("متصل" if os.getenv("TWELVEDATA_API_KEY") else "کلید API تنظیم نشده") + "\n"
-        "حالت: هشدار آزمایشی، بدون اجرای سفارش"
+        "تنظیم کلید داده بازار: "
+        + ("بله" if API_KEY else "خیر")
+        + "\n"
+        "حالت: هشدار آزمایشی، بدون اجرای سفارش\n"
+        "تایم‌فریم: ۱ دقیقه\n"
+        "حداقل امتیاز سیگنال: ۶۰"
     )
+
 
 def main():
     if not TOKEN or not CHAT_ID:
-        raise RuntimeError("TELEGRAM_BOT_TOKEN و TELEGRAM_CHAT_ID باید در متغیرهای محیطی تنظیم شوند.")
+        raise RuntimeError(
+            "TELEGRAM_BOT_TOKEN و TELEGRAM_CHAT_ID "
+            "باید در متغیرهای محیطی تنظیم شوند."
+        )
+
+    if not API_KEY:
+        raise RuntimeError(
+            "TWELVEDATA_API_KEY باید در متغیرهای محیطی تنظیم شود."
+        )
+
     app = Application.builder().token(TOKEN).build()
+
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("status", status))
+
     start_monitor(app, CHAT_ID)
-    log.info("Bot started")
+
+    log.info("Gold AI Bot started")
+
     app.run_polling()
+
 
 if __name__ == "__main__":
     main()
