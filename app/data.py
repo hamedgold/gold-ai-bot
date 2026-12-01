@@ -64,7 +64,7 @@ def fetch_gold_bars(interval="5min", outputsize=150):
             if response.status_code == 429:
                 _blocked_until = time.monotonic() + RATE_LIMIT_COOLDOWN
                 raise RuntimeError(
-                    "محدودیت درخواست Twelve Data فعال شد. "
+                    "محدودیت درخواست Twelve Data فعال شد؛ "
                     "درخواست‌ها برای ۵ دقیقه متوقف شدند."
                 )
 
@@ -73,9 +73,6 @@ def fetch_gold_bars(interval="5min", outputsize=150):
         except requests.RequestException as exc:
             if getattr(exc.response, "status_code", None) == 429:
                 _blocked_until = time.monotonic() + RATE_LIMIT_COOLDOWN
-                raise RuntimeError(
-                    "محدودیت API فعال شد؛ درخواست‌ها متوقف شدند."
-                ) from exc
 
             raise RuntimeError(
                 f"خطا در اتصال به منبع داده: {exc}"
@@ -97,12 +94,15 @@ def fetch_gold_bars(interval="5min", outputsize=150):
 
             lower_message = str(message).lower()
 
-            if any(word in lower_message for word in [
-                "rate limit",
-                "api credits",
-                "credits",
-                "too many requests",
-            ]):
+            if any(
+                word in lower_message
+                for word in (
+                    "rate limit",
+                    "api credits",
+                    "credits",
+                    "too many requests",
+                )
+            ):
                 _blocked_until = time.monotonic() + RATE_LIMIT_COOLDOWN
 
             raise RuntimeError(f"خطای Twelve Data: {message}")
@@ -114,13 +114,13 @@ def fetch_gold_bars(interval="5min", outputsize=150):
         if any(col not in df.columns for col in required):
             raise RuntimeError("ساختار اطلاعات دریافتی معتبر نیست.")
 
-        for col in ["open", "high", "low", "close"]:
+        for col in ("open", "high", "low", "close"):
             df[col] = pd.to_numeric(df[col], errors="coerce")
 
         df["datetime"] = pd.to_datetime(
             df["datetime"],
             utc=True,
-            errors="coerce"
+            errors="coerce",
         )
 
         df = df.dropna(subset=required)
