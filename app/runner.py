@@ -1,4 +1,3 @@
-
 import asyncio
 import logging
 from datetime import datetime, timezone
@@ -123,7 +122,7 @@ def start_monitor(application, chat_id):
             last = closed.iloc[-1]
             bar_time = str(last["datetime"])
 
-            # هر کندل فقط یک بار پردازش شود.
+            # هر کندل پنج‌دقیقه‌ای فقط یک بار پردازش شود.
             if state.get("last_processed_bar_time") == bar_time:
                 return
 
@@ -376,7 +375,7 @@ def start_monitor(application, chat_id):
                         "📊 سیگنال جدید طلای جهانی\n\n"
                         f'جهت: {"خرید" if signal["side"] == "BUY" else "فروش"}\n'
                         "نماد: XAU/USD\n"
-                        "تایم‌فریم: ۱ دقیقه\n"
+                        "تایم‌فریم: ۵ دقیقه\n"
                         f'سشن: {signal.get("session", session)}\n'
                         f"زمان: {tehran_time(signal['time'])}\n\n"
                         f'ورود: {fmt(signal["entry"])}\n'
