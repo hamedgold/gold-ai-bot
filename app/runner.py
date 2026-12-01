@@ -47,9 +47,10 @@ async def send(context, chat_id, message):
     try:
         await context.bot.send_message(
             chat_id=chat_id,
-            text=message
+            text=message,
         )
         return True
+
     except Exception:
         log.exception("Telegram message failed")
         return False
@@ -72,7 +73,9 @@ def range_alert_allowed(state, alert):
         if previous.tzinfo is None:
             previous = previous.replace(tzinfo=timezone.utc)
 
-        elapsed = (now_utc() - previous).total_seconds()
+        elapsed = (
+            now_utc() - previous
+        ).total_seconds()
 
         return elapsed >= RANGE_ALERT_COOLDOWN, current_key
 
@@ -87,7 +90,9 @@ def start_monitor(application, chat_id):
         nonlocal monitor_running
 
         if monitor_running:
-            log.warning("Previous monitoring cycle is still running")
+            log.warning(
+                "Previous monitoring cycle is still running"
+            )
             return
 
         monitor_running = True
@@ -122,7 +127,6 @@ def start_monitor(application, chat_id):
             last = closed.iloc[-1]
             bar_time = str(last["datetime"])
 
-            # هر کندل پنج‌دقیقه‌ای فقط یک بار پردازش شود.
             if state.get("last_processed_bar_time") == bar_time:
                 return
 
@@ -132,7 +136,6 @@ def start_monitor(application, chat_id):
 
             state["data_error_sent"] = False
 
-            # مدیریت معامله آزمایشی فعال
             trade = state.get("trade")
 
             if trade:
@@ -143,7 +146,9 @@ def start_monitor(application, chat_id):
                 direction = int(trade["direction"])
 
                 active_stop = float(
-                    trade.get("trailing_stop") or trade["stop"]
+                    trade.get("trailing_stop")
+                    if trade.get("trailing_stop") is not None
+                    else trade["stop"]
                 )
 
                 stop_hit = (
@@ -169,7 +174,6 @@ def start_monitor(application, chat_id):
                     if reached:
                         reached_targets.append(number)
 
-                # برخورد حد ضرر و تارگت در یک کندل
                 if stop_hit and reached_targets:
                     message = (
                         "⚠️ وضعیت مبهم معامله\n\n"
@@ -195,7 +199,6 @@ def start_monitor(application, chat_id):
                     save_state(state)
                     return
 
-                # فقط حد ضرر لمس شده است
                 if stop_hit:
                     message = (
                         "⛔ حد ضرر معامله آزمایشی لمس شد.\n\n"
@@ -216,7 +219,6 @@ def start_monitor(application, chat_id):
                     save_state(state)
                     return
 
-                # بررسی تارگت‌ها
                 if reached_targets:
                     highest = max(reached_targets)
 
@@ -274,42 +276,44 @@ def start_monitor(application, chat_id):
 
                     state["last_tp"] = highest
 
-                # انتقال حد ضرر به نقطه ورود بعد از TP1
                 if state.get("last_tp", 0) >= 1:
                     entry = float(trade["entry"])
 
                     if trade.get("trailing_stop") is None:
                         trade["trailing_stop"] = entry
 
-                # حد ضرر شناور بعد از TP2
                 if state.get("last_tp", 0) >= 2:
                     atr = float(trade["atr"])
                     candidate = close - direction * atr
 
                     old_trail = float(
-                        trade.get("trailing_stop") or trade["stop"]
+                        trade.get("trailing_stop")
+                        if trade.get("trailing_stop") is not None
+                        else trade["stop"]
                     )
 
                     if direction == 1:
                         trade["trailing_stop"] = max(
                             old_trail,
-                            min(candidate, close)
+                            min(candidate, close),
                         )
                     else:
                         trade["trailing_stop"] = min(
                             old_trail,
-                            max(candidate, close)
+                            max(candidate, close),
                         )
 
-                # هشدار برگشت روند
                 level = reversal_level(df, trade)
-                previous_level = state.get("last_alert_level", 0)
+                previous_level = state.get(
+                    "last_alert_level",
+                    0,
+                )
 
                 reversal_messages = {
                     1: "🟡 نشانه اولیه ضعف روند مشاهده شد.",
                     2: "🟠 احتمال اصلاح یا برگشت افزایش یافته است.",
                     3: "🔴 ساختار کوتاه‌مدت در خلاف جهت معامله شکسته شده است.",
-                    4: "🚨 چند نشانه مهم برگشت هم‌زمان دیده می‌شود."
+                    4: "🚨 چند نشانه مهم برگشت هم‌زمان دیده می‌شود.",
                 }
 
                 if level > previous_level:
@@ -332,14 +336,17 @@ def start_monitor(application, chat_id):
                 save_state(state)
                 return
 
-            # اطلاعات سشن؛ فقط برای نمایش و امتیاز کمکی
-            session, preferred = _session_info(last["datetime"])
+            session, preferred = _session_info(
+                last["datetime"]
+            )
 
-            # هشدار آماده‌باش شکست رنج در تمام ساعات بازار
             alert = range_alert(df)
 
             if alert:
-                allowed, key = range_alert_allowed(state, alert)
+                allowed, key = range_alert_allowed(
+                    state,
+                    alert,
+                )
 
                 if allowed:
                     message = (
@@ -359,7 +366,6 @@ def start_monitor(application, chat_id):
                         now_utc().isoformat()
                     )
 
-            # بررسی سیگنال ورود در تمام ساعات بازار
             signal = analyze(df)
 
             if (
@@ -379,7 +385,8 @@ def start_monitor(application, chat_id):
                         f'سشن: {signal.get("session", session)}\n'
                         f"زمان: {tehran_time(signal['time'])}\n\n"
                         f'ورود: {fmt(signal["entry"])}\n'
-                        f'حد ضرر: {fmt(signal["stop"])}\n\n'
+                        f'حد ضرر: {fmt(signal["stop"])}\n'
+                        f'محل حد ضرر: {signal["stop_anchor"]}\n\n'
                         f'🎯 TP1 (۱R): {fmt(signal["tp1"])}\n'
                         f'🎯 TP2 (۲R): {fmt(signal["tp2"])}\n'
                         f'🎯 TP3 (۳R): {fmt(signal["tp3"])}\n'
@@ -410,7 +417,7 @@ def start_monitor(application, chat_id):
                     context,
                     chat_id,
                     "⚠️ خطا در پایش بازار طلا:\n"
-                    f"{str(exc)[:250]}"
+                    f"{str(exc)[:250]}",
                 )
 
                 if sent:
@@ -419,7 +426,9 @@ def start_monitor(application, chat_id):
                     try:
                         save_state(state)
                     except Exception:
-                        log.exception("Could not save error state")
+                        log.exception(
+                            "Could not save error state"
+                        )
 
         finally:
             monitor_running = False
@@ -428,5 +437,5 @@ def start_monitor(application, chat_id):
         monitor,
         interval=15,
         first=10,
-        name="gold-market-monitor"
+        name="gold-market-monitor",
     )
