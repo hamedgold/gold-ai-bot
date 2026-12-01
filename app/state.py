@@ -14,7 +14,7 @@ DEFAULT_STATE = {
     "last_processed_bar_time": None,
     "last_range_alert_key": None,
     "last_range_alert_time": None,
-    "data_error_sent": False
+    "data_error_sent": False,
 }
 
 
@@ -41,7 +41,7 @@ def load_state():
 def save_state(state):
     STATE_FILE.parent.mkdir(
         parents=True,
-        exist_ok=True
+        exist_ok=True,
     )
 
     temp_file = STATE_FILE.with_suffix(".tmp")
@@ -50,9 +50,9 @@ def save_state(state):
         json.dumps(
             state,
             ensure_ascii=False,
-            indent=2
+            indent=2,
         ),
-        encoding="utf-8"
+        encoding="utf-8",
     )
 
     os.replace(temp_file, STATE_FILE)
