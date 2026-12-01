@@ -1,10 +1,9 @@
-
 import pandas as pd
 from zoneinfo import ZoneInfo
 
 ATR_PERIOD = 14
 SWING_LOOKBACK = 7
-CANDLE_MINUTES = 1
+CANDLE_MINUTES = 5
 
 MIN_SCORE = 60
 
@@ -56,7 +55,7 @@ def _prepare_closed_data(df):
 
     # زمان دریافتی Twelve Data زمان شروع کندل فرض می‌شود.
     now = pd.Timestamp.now(tz="UTC")
-    candle_end = d["datetime"] + pd.Timedelta(minutes=1)
+    candle_end = d["datetime"] + pd.Timedelta(minutes=CANDLE_MINUTES)
 
     d = d.loc[candle_end <= now].reset_index(drop=True)
 
@@ -109,7 +108,6 @@ def _session_info(timestamp):
     iran_time = timestamp.tz_convert(IRAN_TZ)
     iran_minutes = iran_time.hour * 60 + iran_time.minute
 
-    # هر دو بازه تهران امتیاز تشویقی مستقل دارند.
     preferred = (
         10 * 60 + 30 <= iran_minutes < 13 * 60 + 30
         or 16 * 60 <= iran_minutes < 18 * 60 + 30
@@ -255,9 +253,7 @@ def range_alert(df):
 
 def _retracement_bonus(d, side, atr):
     """
-    امتیاز کمکی عمق پولبک.
-    این یک معیار تقریبی است و ادعای اجرای کامل
-    روش اختصاصی پورصمدی یا ال بروکس را ندارد.
+    امتیاز کمکی عمق پولبک؛ معیار تقریبی است.
     """
 
     recent = d.iloc[-13:-1]
@@ -338,7 +334,7 @@ def analyze(df):
     upper_wick = high - max(close, op)
     lower_wick = min(close, op) - low
 
-    # 1. جهت EMAها؛ فقط عامل کمکی
+    # 1. جهت EMAها؛ عامل کمکی
     if ema20 > ema60:
         score_buy += 6
         reasons_buy.append("چیدمان صعودی EMA20 و EMA60")
@@ -469,7 +465,7 @@ def analyze(df):
     if reason:
         reasons_sell.append(reason)
 
-    # 11. دو بازه تشویقی تهران؛ هر بازه مثبت ۵
+    # 11. بازه‌های تشویقی تهران؛ فقط ۵ امتیاز کمکی
     session, preferred = _session_info(last["datetime"])
 
     if preferred:
