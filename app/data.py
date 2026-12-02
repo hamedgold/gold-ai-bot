@@ -1,3 +1,4 @@
+
 import os
 import time
 import threading
@@ -5,46 +6,35 @@ import requests
 import pandas as pd
 
 BASE_URL = "https://api.twelvedata.com/time_series"
-
-CACHE_SECONDS = 55
+CACHE_SECONDS = int(os.getenv("DATA_CACHE_SECONDS", "55"))
 RATE_LIMIT_COOLDOWN = 300
 
 _cache_lock = threading.Lock()
-_cached_df = None
-_last_fetch_time = 0
-_last_cache_key = None
+_cache = {}
 _blocked_until = 0
 
 
 def fetch_gold_bars(interval="5min", outputsize=150):
-    global _cached_df
-    global _last_fetch_time
-    global _last_cache_key
     global _blocked_until
 
     key = os.getenv("TWELVEDATA_API_KEY")
-
     if not key:
         raise RuntimeError("کلید TWELVEDATA_API_KEY تنظیم نشده است.")
 
     symbol = os.getenv("GOLD_SYMBOL", "XAU/USD")
-    cache_key = (key, symbol, interval, outputsize)
+    cache_key = (symbol, interval, outputsize)
 
     with _cache_lock:
         now = time.monotonic()
+        cached = _cache.get(cache_key)
 
-        if (
-            _cached_df is not None
-            and _last_cache_key == cache_key
-            and now - _last_fetch_time < CACHE_SECONDS
-        ):
-            return _cached_df.copy()
+        if cached and now - cached["time"] < CACHE_SECONDS:
+            return cached["data"].copy()
 
         if now < _blocked_until:
-            remaining = int(_blocked_until - now)
+            remaining = max(1, int(_blocked_until - now))
             raise RuntimeError(
-                f"درخواست API موقتاً متوقف است. "
-                f"زمان باقی‌مانده: {remaining} ثانیه."
+                f"محدودیت درخواست فعال است؛ {remaining} ثانیه باقی مانده."
             )
 
         try:
@@ -73,17 +63,12 @@ def fetch_gold_bars(interval="5min", outputsize=150):
         except requests.RequestException as exc:
             if getattr(exc.response, "status_code", None) == 429:
                 _blocked_until = time.monotonic() + RATE_LIMIT_COOLDOWN
-
-            raise RuntimeError(
-                f"خطا در اتصال به منبع داده: {exc}"
-            ) from exc
+            raise RuntimeError(f"خطا در اتصال به منبع داده: {exc}") from exc
 
         try:
             payload = response.json()
         except ValueError as exc:
-            raise RuntimeError(
-                "پاسخ منبع داده JSON معتبر نیست."
-            ) from exc
+            raise RuntimeError("پاسخ JSON منبع داده معتبر نیست.") from exc
 
         if not isinstance(payload, dict) or "values" not in payload:
             message = (
@@ -93,7 +78,6 @@ def fetch_gold_bars(interval="5min", outputsize=150):
             )
 
             lower_message = str(message).lower()
-
             if any(
                 word in lower_message
                 for word in (
@@ -108,7 +92,6 @@ def fetch_gold_bars(interval="5min", outputsize=150):
             raise RuntimeError(f"خطای Twelve Data: {message}")
 
         df = pd.DataFrame(payload["values"])
-
         required = ["datetime", "open", "high", "low", "close"]
 
         if any(col not in df.columns for col in required):
@@ -124,7 +107,6 @@ def fetch_gold_bars(interval="5min", outputsize=150):
         )
 
         df = df.dropna(subset=required)
-
         df = (
             df.sort_values("datetime")
             .drop_duplicates(subset=["datetime"], keep="last")
@@ -147,8 +129,9 @@ def fetch_gold_bars(interval="5min", outputsize=150):
         if df.empty:
             raise RuntimeError("تمام کندل‌های دریافتی نامعتبر بودند.")
 
-        _cached_df = df.copy()
-        _last_fetch_time = time.monotonic()
-        _last_cache_key = cache_key
+        _cache[cache_key] = {
+            "data": df.copy(),
+            "time": time.monotonic(),
+        }
 
         return df.copy()
