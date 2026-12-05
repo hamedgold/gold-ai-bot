@@ -1,4 +1,3 @@
-
 name: Python Code Check
 
 on:
@@ -29,4 +28,4 @@ jobs:
 
       - name: Check imports
         run: |
-          python -c "import app.data; import app.state; import app.strategy; import app.runner; import main; print('ALL IMPORTS OK')"
+          python -c "import app.data; import app.state; import app.strategy; import app.sp2l_strategy; import app.runner; import main; print('ALL IMPORTS OK')"
