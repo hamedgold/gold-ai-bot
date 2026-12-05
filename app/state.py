@@ -1,4 +1,3 @@
-
 import json
 import os
 from pathlib import Path
@@ -7,12 +6,29 @@ STATE_FILE = Path(os.getenv("STATE_FILE", "bot_state.json"))
 
 DEFAULT_STATE = {
     "trade": None,
+    "current_trade": None,
+    "sp2l_trade": None,
+
     "last_signal_key": None,
+    "last_sp2l_signal_key": None,
+
     "last_alert_level": 0,
     "last_tp": 0,
+
+    "current_last_alert_level": 0,
+    "current_last_tp": 0,
+    "sp2l_last_alert_level": 0,
+    "sp2l_last_tp": 0,
+
     "last_processed_bar_time": None,
     "last_processed_1m_time": None,
     "last_processed_5m_time": None,
+
+    "current_last_1m_time": None,
+    "current_last_5m_time": None,
+    "sp2l_last_1m_time": None,
+    "sp2l_last_5m_time": None,
+
     "last_range_alert_key": None,
     "last_range_alert_time": None,
     "data_error_sent": False,
@@ -30,11 +46,28 @@ def load_state():
         if isinstance(saved, dict):
             state.update(saved)
     except (OSError, json.JSONDecodeError):
-        return DEFAULT_STATE.copy()
+        return state
 
-    if state.get("last_processed_5m_time") is None:
-        state["last_processed_5m_time"] = state.get(
-            "last_processed_bar_time"
+    # انتقال معامله قدیمی به بخش استراتژی اصلی
+    if state.get("current_trade") is None and state.get("trade"):
+        state["current_trade"] = state["trade"]
+
+    if state.get("current_last_tp", 0) == 0:
+        state["current_last_tp"] = state.get("last_tp", 0)
+
+    if state.get("current_last_alert_level", 0) == 0:
+        state["current_last_alert_level"] = state.get(
+            "last_alert_level", 0
+        )
+
+    if state.get("current_last_5m_time") is None:
+        state["current_last_5m_time"] = state.get(
+            "last_processed_5m_time"
+        )
+
+    if state.get("current_last_1m_time") is None:
+        state["current_last_1m_time"] = state.get(
+            "last_processed_1m_time"
         )
 
     return state
