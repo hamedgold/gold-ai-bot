@@ -33,28 +33,36 @@ def load_state():
 
     try:
         saved = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        if not isinstance(saved, dict):
+            return state
 
-        if isinstance(saved, dict):
-            state.update(saved)
+        state.update(saved)
 
-            migrations = {
-                "trade": "current_trade",
-                "last_signal_key": "current_last_signal_key",
-                "last_alert_level": "current_last_alert_level",
-                "last_tp": "current_last_tp",
-                "last_processed_1m_time": "current_last_processed_1m_time",
-                "last_processed_5m_time": "current_last_processed_5m_time",
-                "last_processed_bar_time": "current_last_processed_5m_time",
-            }
+        # انتقال امن اطلاعات نسخه قدیمی به استراتژی اصلی
+        if state.get("current_trade") is None and saved.get("trade"):
+            state["current_trade"] = saved["trade"]
 
-            for old_key, new_key in migrations.items():
-                if saved.get(old_key) is not None and state.get(new_key) is None:
-                    state[new_key] = saved[old_key]
+        migrations = {
+            "last_signal_key": "current_last_signal_key",
+            "last_alert_level": "current_last_alert_level",
+            "last_tp": "current_last_tp",
+            "last_processed_1m_time": "current_last_processed_1m_time",
+            "last_processed_5m_time": "current_last_processed_5m_time",
+        }
 
-    except (OSError, json.JSONDecodeError):
+        for old_key, new_key in migrations.items():
+            if state.get(new_key) is None and saved.get(old_key) is not None:
+                state[new_key] = saved[old_key]
+
+        if state.get("current_last_processed_5m_time") is None:
+            state["current_last_processed_5m_time"] = saved.get(
+                "last_processed_bar_time"
+            )
+
+        return state
+
+    except (OSError, json.JSONDecodeError, TypeError):
         return DEFAULT_STATE.copy()
-
-    return state
 
 
 def save_state(state):
