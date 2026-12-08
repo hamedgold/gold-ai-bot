@@ -1,20 +1,55 @@
 import pandas as pd
 
-from app.strategy import _prepare_closed_data, _add_indicators
+from app.strategy import (
+    _prepare_closed_data,
+    _add_indicators,
+    IRAN_TZ,
+)
 
 
 MIN_SP2L_SCORE = 80
 MAX_STOP_ATR = 2.0
 MIN_STOP_ATR = 0.20
 
+# جلوگیری از ورود در ۳۰ دقیقه پایانی بازه‌های منتخب تهران
+SESSION_END_BUFFER_MINUTES = 30
+
+
+def _is_late_session(timestamp):
+    timestamp = pd.Timestamp(timestamp)
+
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.tz_localize("UTC")
+    else:
+        timestamp = timestamp.tz_convert("UTC")
+
+    iran_time = timestamp.tz_convert(IRAN_TZ)
+    minutes = iran_time.hour * 60 + iran_time.minute
+
+    session_1_end = 13 * 60 + 30
+    session_2_end = 18 * 60 + 30
+
+    late_session_1 = (
+        session_1_end - SESSION_END_BUFFER_MINUTES
+        <= minutes < session_1_end
+    )
+
+    late_session_2 = (
+        session_2_end - SESSION_END_BUFFER_MINUTES
+        <= minutes < session_2_end
+    )
+
+    return late_session_1 or late_session_2
+
 
 def analyze_sp2l(df):
     """
-    تشخیص آزمایشی SP2L بر اساس مفاهیم استخراج‌شده از آموزش‌ها:
-    Spike، شکست، ادامه حرکت، اصلاح و تلاش برای تشکیل Leg 2.
+    نسخه آزمایشی SP2L بر اساس ساختار:
+    Range -> Spike/Breakout -> Correction -> Confirmation -> Leg 2.
 
-    معیارهای دقیق P-Gap و E-Gap هنوز به‌صورت قطعی تعریف نشده‌اند؛
-    بنابراین این نسخه آن‌ها را قانون قطعی فرض نمی‌کند.
+    حد ضرر پشت انتهای اصلاح قرار می‌گیرد.
+    TP1 با تصویرسازی AB=CD محاسبه می‌شود.
+    این پیاده‌سازی معادل قطعی تمام جزئیات آموزش نیست.
     """
 
     d = _prepare_closed_data(df, interval_minutes=5)
@@ -25,13 +60,17 @@ def analyze_sp2l(df):
     d = _add_indicators(d)
 
     last = d.iloc[-1]
-    prev = d.iloc[-2]
-
     atr = float(last["atr"])
+
     if pd.isna(atr) or atr <= 0:
         return None
 
-    recent = d.iloc[-25:-5]
+    if _is_late_session(last["datetime"]):
+        return None
+
+    # محدوده قبل از حرکت اولیه
+    recent = d.iloc[-26:-6]
+
     if len(recent) < 15:
         return None
 
@@ -42,12 +81,20 @@ def analyze_sp2l(df):
     if range_width <= 0:
         return None
 
-    impulse = d.iloc[-5:-2]
+    # سه کندل حرکت اولیه
+    impulse = d.iloc[-6:-3]
+
+    # دو کندل اصلاح
+    correction = d.iloc[-3:-1]
+
+    # کندل آخر، کندل تأیید
+    previous = d.iloc[-2]
+
     impulse_high = float(impulse["high"].max())
     impulse_low = float(impulse["low"].min())
-    impulse_size = impulse_high - impulse_low
+    leg1_size = impulse_high - impulse_low
 
-    if impulse_size < 1.2 * atr:
+    if leg1_size < 1.2 * atr:
         return None
 
     close = float(last["close"])
@@ -59,12 +106,34 @@ def analyze_sp2l(df):
     if pd.isna(ema20) or pd.isna(ema60):
         return None
 
+    impulse_bullish = int(
+        (impulse["close"] > impulse["open"]).sum()
+    )
+
+    impulse_bearish = int(
+        (impulse["close"] < impulse["open"]).sum()
+    )
+
     side = None
 
-    if impulse_high > range_high and close > ema20 and ema20 >= ema60:
+    # شکست صعودی باید با بسته‌شدن کندل حرکت اولیه بالای محدوده همراه باشد.
+    if (
+        float(impulse.iloc[-1]["close"]) > range_high
+        and impulse_high > range_high
+        and close > ema20
+        and ema20 >= ema60
+        and impulse_bullish >= 2
+    ):
         side = "BUY"
 
-    elif impulse_low < range_low and close < ema20 and ema20 <= ema60:
+    # شکست نزولی
+    elif (
+        float(impulse.iloc[-1]["close"]) < range_low
+        and impulse_low < range_low
+        and close < ema20
+        and ema20 <= ema60
+        and impulse_bearish >= 2
+    ):
         side = "SELL"
 
     if side is None:
@@ -72,31 +141,31 @@ def analyze_sp2l(df):
 
     direction = 1 if side == "BUY" else -1
 
-    impulse_bullish = int((impulse["close"] > impulse["open"]).sum())
-    impulse_bearish = int((impulse["close"] < impulse["open"]).sum())
-
-    if side == "BUY" and impulse_bullish < 2:
-        return None
-
-    if side == "SELL" and impulse_bearish < 2:
-        return None
-
     if side == "BUY":
-        correction_low = float(d.iloc[-2]["low"])
+        correction_low = float(correction["low"].min())
+        correction_high = float(correction["high"].max())
+
         correction_depth = impulse_high - correction_low
-        leg1_size = impulse_high - impulse_low
-        confirmation = close > op and close >= float(prev["close"])
+
+        confirmation = (
+            close > op
+            and close > float(previous["close"])
+        )
+
         structural_stop = correction_low
 
     else:
-        correction_high = float(d.iloc[-2]["high"])
-        correction_depth = correction_high - impulse_low
-        leg1_size = impulse_high - impulse_low
-        confirmation = close < op and close <= float(prev["close"])
-        structural_stop = correction_high
+        correction_high = float(correction["high"].max())
+        correction_low = float(correction["low"].min())
 
-    if leg1_size <= 0:
-        return None
+        correction_depth = correction_high - impulse_low
+
+        confirmation = (
+            close < op
+            and close < float(previous["close"])
+        )
+
+        structural_stop = correction_high
 
     correction_ratio = correction_depth / leg1_size
 
@@ -108,6 +177,7 @@ def analyze_sp2l(df):
 
     entry = close
 
+    # بررسی میزان پیشروی Leg 2 از انتهای اصلاح
     if side == "BUY":
         leg2_progress = entry - correction_low
     else:
@@ -118,7 +188,8 @@ def analyze_sp2l(df):
 
     leg2_ratio = leg2_progress / leg1_size
 
-    if leg2_ratio > 1.45:
+    # جلوگیری از ورود پس از کشیدگی بیش از حد Leg 2
+    if leg2_ratio >= 1.0:
         return None
 
     buffer = 0.12 * atr
@@ -126,16 +197,26 @@ def analyze_sp2l(df):
     if side == "BUY":
         stop = structural_stop - buffer
         risk = entry - stop
+        tp1 = correction_low + leg1_size
+        reward = tp1 - entry
+
     else:
         stop = structural_stop + buffer
         risk = stop - entry
+        tp1 = correction_high - leg1_size
+        reward = entry - tp1
 
-    if risk <= 0:
+    if risk <= 0 or reward <= 0:
         return None
 
     risk_atr = risk / atr
+    reward_r = reward / risk
 
     if not MIN_STOP_ATR <= risk_atr <= MAX_STOP_ATR:
+        return None
+
+    # هدف باید از نظر ساختاری ارزش ورود داشته باشد.
+    if not 0.75 <= reward_r <= 4.5:
         return None
 
     score = 0
@@ -145,7 +226,7 @@ def analyze_sp2l(df):
     reasons.append("حرکت اولیه شارپ پس از محدوده")
 
     score += 15
-    reasons.append("شکست محدوده در جهت اسپایک")
+    reasons.append("شکست محدوده با بسته‌شدن کندل خارج از آن")
 
     score += 15
     reasons.append("ساختار EMA20 و EMA60 هم‌جهت")
@@ -160,14 +241,16 @@ def analyze_sp2l(df):
         score += 10
         reasons.append("عمق اصلاح در محدوده مناسب")
 
-    if leg2_ratio <= 1.0:
+    if leg2_ratio < 0.75:
         score += 10
         reasons.append("ورود پیش از کشیدگی زیاد حرکت دوم")
 
     if score < MIN_SP2L_SCORE:
         return None
 
-    tp1 = entry + direction * risk
+    reasons.append("حد ضرر پشت انتهای ساختاری اصلاح")
+    reasons.append("TP1 بر اساس تصویرسازی AB=CD")
+    reasons.append(f"نسبت هدف به ریسک: {reward_r:.2f}R")
 
     return {
         "strategy": "SP2L",
@@ -179,11 +262,12 @@ def analyze_sp2l(df):
         "risk": float(risk),
         "risk_atr": float(risk_atr),
         "atr": float(atr),
-        "stop_anchor": "پشت انتهای اصلاح قیمت",
+        "stop_anchor": "پشت انتهای ساختاری اصلاح",
         "tp1": float(tp1),
         "time": str(last["datetime"]),
         "reasons": reasons,
         "leg1_size": float(leg1_size),
         "correction_ratio": float(correction_ratio),
         "leg2_ratio": float(leg2_ratio),
+        "reward_r": float(reward_r),
     }
