@@ -11,6 +11,8 @@ from app.strategy import (
     continuation_strength,
     _prepare_closed_data,
     _session_info,
+    get_15m_trend,
+    volume_spike_ratio,
 )
 from app.sp2l_strategy import analyze_sp2l
 from app.state import load_state, save_state
@@ -20,7 +22,11 @@ log = logging.getLogger(__name__)
 
 MIN_SIGNAL_SCORE = 60
 SP2L_MIN_SIGNAL_SCORE = 80
+
 RANGE_ALERT_COOLDOWN = 20 * 60
+VOLUME_SPIKE_THRESHOLD = 1.5
+VOLUME_SCORE_BONUS = 5
+
 TEHRAN_TZ = ZoneInfo("Asia/Tehran")
 
 
@@ -124,6 +130,70 @@ def _trade_tp_key(strategy_key, number):
     return f"tp{number}"
 
 
+def _apply_market_context(signal, closed_5m):
+    """
+    فیلتر روند ۱۵ دقیقه‌ای و بررسی حجم غیرعادی.
+    روند مخالف مانع صدور سیگنال می‌شود.
+    حجم فقط در صورت وجود داده معتبر امتیاز تأییدی می‌دهد.
+    """
+
+    if not signal:
+        return None
+
+    signal = dict(signal)
+    signal["reasons"] = list(signal.get("reasons", []))
+
+    trend = get_15m_trend(closed_5m)
+
+    trend_direction = int(trend.get("direction", 0))
+    signal_direction = int(signal.get("direction", 0))
+
+    signal["trend_15m"] = trend.get("label", "نامشخص")
+
+    if trend_direction != 0 and signal_direction != trend_direction:
+        log.info(
+            "Signal rejected by 15m trend filter: %s vs %s",
+            signal.get("side"),
+            trend.get("label"),
+        )
+        return None
+
+    if trend_direction == signal_direction and trend_direction != 0:
+        signal["reasons"].append(
+            f"هم‌جهت با روند ۱۵ دقیقه‌ای ({trend['label']})"
+        )
+    else:
+        signal["reasons"].append(
+            "روند ۱۵ دقیقه‌ای خنثی یا نامشخص است"
+        )
+
+    ratio = volume_spike_ratio(closed_5m)
+
+    if ratio is None:
+        signal["volume_status"] = "داده حجم در دسترس نیست"
+
+    elif ratio >= VOLUME_SPIKE_THRESHOLD:
+        signal["volume_status"] = (
+            f"افزایش حجم نسبی: {ratio:.2f} برابر میانه"
+        )
+
+        signal["score"] = min(
+            100,
+            int(signal.get("score", 0)) + VOLUME_SCORE_BONUS,
+        )
+
+        signal["reasons"].append(
+            "افزایش غیرعادی حجم نسبی در کندل اخیر"
+        )
+
+    else:
+        signal["volume_status"] = (
+            f"حجم عادی: {ratio:.2f} برابر میانه"
+        )
+
+    return signal
+
+
 async def _manage_trade(
     context,
     chat_id,
@@ -153,11 +223,7 @@ async def _manage_trade(
     last = closed_1m.iloc[-1]
     bar_time = str(last["datetime"])
 
-    if state.get(time_1m_key) == bar_time:
-        # حتی اگر کندل یک‌دقیقه‌ای جدید نیست، داده پنج‌دقیقه‌ای
-        # در ادامه برای بررسی برگشت روند کنترل می‌شود.
-        pass
-    else:
+    if state.get(time_1m_key) != bar_time:
         high = float(last["high"])
         low = float(last["low"])
         close = float(last["close"])
@@ -177,10 +243,12 @@ async def _manage_trade(
         )
 
         reached_targets = []
-
         last_tp = int(state.get(tp_state_key, 0))
 
-        for number in range(last_tp + 1, _trade_target_count(strategy_key) + 1):
+        for number in range(
+            last_tp + 1,
+            _trade_target_count(strategy_key) + 1,
+        ):
             target_key = _trade_tp_key(strategy_key, number)
 
             if target_key not in trade:
@@ -197,7 +265,7 @@ async def _manage_trade(
             if reached:
                 reached_targets.append(number)
 
-        # برخورد حد ضرر و تارگت در یک کندل، ترتیب مشخصی ندارد.
+        # ترتیب برخورد SL و TP در یک کندل مشخص نیست.
         if stop_hit and reached_targets:
             targets_text = "، ".join(
                 f"TP{number}" for number in reached_targets
@@ -262,7 +330,10 @@ async def _manage_trade(
                     advice = (
                         "به TP2 رسیدی؛ حد ضرر شناور فعال شده است."
                     )
-                elif df_5m is not None and continuation_strength(df_5m, trade):
+                elif (
+                    df_5m is not None
+                    and continuation_strength(df_5m, trade)
+                ):
                     advice = (
                         "قدرت حرکت مناسب است؛ ادامه روند تا اهداف بعدی "
                         "قابل بررسی است."
@@ -301,7 +372,7 @@ async def _manage_trade(
 
             state[tp_state_key] = highest
 
-            # در SP2L فقط TP1 وجود دارد و پس از آن معامله بسته می‌شود.
+            # SP2L فقط TP1 دارد.
             if strategy_key == "sp2l":
                 state[trade_key] = None
                 state[tp_state_key] = 0
@@ -311,7 +382,10 @@ async def _manage_trade(
                 return
 
             # مدیریت شناور حد ضرر فقط برای استراتژی اصلی
-            if state[tp_state_key] >= 1 and trade.get("trailing_stop") is None:
+            if (
+                state[tp_state_key] >= 1
+                and trade.get("trailing_stop") is None
+            ):
                 trade["trailing_stop"] = float(trade["entry"])
 
             if state[tp_state_key] >= 2:
@@ -356,12 +430,15 @@ async def _manage_trade(
                 }
 
                 if level > previous_level and level in reversal_messages:
-                    current_close = float(closed_5m.iloc[-1]["close"])
+                    current_close = float(
+                        closed_5m.iloc[-1]["close"]
+                    )
 
                     message = (
                         f"{reversal_messages[level]}\n"
                         f"استراتژی: {config['name']}\n"
-                        f"جهت معامله: {'خرید' if int(trade['direction']) == 1 else 'فروش'}\n"
+                        f"جهت معامله: "
+                        f"{'خرید' if int(trade['direction']) == 1 else 'فروش'}\n"
                         f"قیمت: {fmt(current_close)}\n"
                         f"زمان: {tehran_time(time_5m)}\n\n"
                         "حفاظت از سود یا خروج را بررسی کن. "
@@ -387,6 +464,8 @@ def _build_signal_message(signal, strategy_name):
         f"جهت: {side_text}\n"
         "نماد: XAU/USD\n"
         "تایم‌فریم تحلیل: ۵ دقیقه\n"
+        f"روند ۱۵ دقیقه‌ای: {signal.get('trend_15m', 'نامشخص')}\n"
+        f"حجم بازار: {signal.get('volume_status', 'بررسی نشده')}\n"
         f"زمان: {tehran_time(signal['time'])}\n\n"
         f"ورود: {fmt(signal['entry'])}\n"
         f"حد ضرر: {fmt(signal['stop'])}\n"
@@ -418,17 +497,25 @@ async def _check_new_signal(
     strategy_key,
     signal,
     minimum_score,
+    closed_5m,
 ):
     config = STRATEGIES[strategy_key]
 
     trade_key = config["state_trade"]
     signal_key_name = config["state_signal"]
 
-    # هر استراتژی فقط یک معامله باز هم‌زمان دارد.
     if state.get(trade_key) is not None:
         return
 
-    if not signal or int(signal.get("score", 0)) < minimum_score:
+    if not signal:
+        return
+
+    signal = _apply_market_context(signal, closed_5m)
+
+    if not signal:
+        return
+
+    if int(signal.get("score", 0)) < minimum_score:
         return
 
     signal_key = f'{signal["side"]}:{signal["time"]}'
@@ -477,24 +564,23 @@ def start_monitor(application, chat_id):
 
             state_loaded = True
 
-            # دریافت داده پنج‌دقیقه‌ای در هر چرخه؛
-            # کش داده از درخواست‌های اضافی جلوگیری می‌کند.
+            # ۲۴۰ کندل پنج‌دقیقه‌ای برای ساخت روند ۱۵ دقیقه‌ای
             df_5m = await asyncio.to_thread(
                 fetch_gold_bars,
                 "5min",
-                150,
+                240,
             )
 
             if df_5m is None or df_5m.empty or len(df_5m) < 72:
-                raise RuntimeError("داده پنج‌دقیقه‌ای کافی دریافت نشد.")
+                raise RuntimeError(
+                    "داده پنج‌دقیقه‌ای کافی دریافت نشد."
+                )
 
             df_5m = (
                 df_5m.sort_values("datetime")
                 .reset_index(drop=True)
             )
 
-            # اگر هر کدام از دو استراتژی معامله باز داشته باشند،
-            # داده یک‌دقیقه‌ای برای مدیریت معامله دریافت می‌شود.
             has_open_trade = any(
                 state.get(config["state_trade"]) is not None
                 for config in STRATEGIES.values()
@@ -518,16 +604,15 @@ def start_monitor(application, chat_id):
                             df_5m,
                         )
 
-            # تحلیل سیگنال‌های جدید روی کندل بسته‌شده پنج‌دقیقه‌ای
             closed = _closed_5m_data(df_5m)
 
             if closed is None or closed.empty:
-                raise RuntimeError("کندل بسته‌شده پنج‌دقیقه‌ای موجود نیست.")
+                raise RuntimeError(
+                    "کندل بسته‌شده پنج‌دقیقه‌ای موجود نیست."
+                )
 
             last = closed.iloc[-1]
             bar_time = str(last["datetime"])
-
-            session, preferred = _session_info(last["datetime"])
 
             # هشدار آماده‌باش رنج
             alert = range_alert(closed)
@@ -546,10 +631,12 @@ def start_monitor(application, chat_id):
 
                     if await send(context, chat_id, message):
                         state["last_range_alert_key"] = key
-                        state["last_range_alert_time"] = now_utc().isoformat()
+                        state["last_range_alert_time"] = (
+                            now_utc().isoformat()
+                        )
 
-            # جلوگیری از تحلیل تکراری یک کندل برای هر استراتژی
             current_trade = state.get("current_trade")
+
             if (
                 state.get("current_last_processed_5m_time") != bar_time
                 and current_trade is None
@@ -563,11 +650,13 @@ def start_monitor(application, chat_id):
                     "current",
                     current_signal,
                     MIN_SIGNAL_SCORE,
+                    closed,
                 )
 
                 state["current_last_processed_5m_time"] = bar_time
 
             sp2l_trade = state.get("sp2l_trade")
+
             if (
                 state.get("sp2l_last_processed_5m_time") != bar_time
                 and sp2l_trade is None
@@ -581,6 +670,7 @@ def start_monitor(application, chat_id):
                     "sp2l",
                     sp2l_signal,
                     SP2L_MIN_SIGNAL_SCORE,
+                    closed,
                 )
 
                 state["sp2l_last_processed_5m_time"] = bar_time
@@ -605,7 +695,9 @@ def start_monitor(application, chat_id):
                         try:
                             save_state(state)
                         except Exception:
-                            log.exception("Could not save error state")
+                            log.exception(
+                                "Could not save error state"
+                            )
 
         finally:
             monitor_running = False
@@ -615,4 +707,4 @@ def start_monitor(application, chat_id):
         interval=15,
         first=10,
         name="gold-market-monitor",
-    )
+            )
