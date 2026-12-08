@@ -1,9 +1,12 @@
-
 import json
 import os
 from pathlib import Path
 
-STATE_FILE = Path(os.getenv("STATE_FILE", "bot_state.json"))
+
+STATE_FILE = Path(
+    os.getenv("STATE_FILE", "bot_state.json")
+)
+
 
 DEFAULT_STATE = {
     "current_trade": None,
@@ -49,15 +52,20 @@ def load_state():
 
         state.update(saved)
 
-        if state.get("current_trade") is None and saved.get("trade"):
+        if (
+            state.get("current_trade") is None
+            and saved.get("trade") is not None
+        ):
             state["current_trade"] = saved["trade"]
 
         migrations = {
             "last_signal_key": "current_last_signal_key",
             "last_alert_level": "current_last_alert_level",
             "last_tp": "current_last_tp",
-            "last_processed_1m_time": "current_last_processed_1m_time",
-            "last_processed_5m_time": "current_last_processed_5m_time",
+            "last_processed_1m_time":
+                "current_last_processed_1m_time",
+            "last_processed_5m_time":
+                "current_last_processed_5m_time",
         }
 
         for old_key, new_key in migrations.items():
@@ -67,14 +75,20 @@ def load_state():
             ):
                 state[new_key] = saved[old_key]
 
-        if state.get("current_last_processed_5m_time") is None:
-            state["current_last_processed_5m_time"] = saved.get(
-                "last_processed_bar_time"
+        if state.get(
+            "current_last_processed_5m_time"
+        ) is None:
+            state["current_last_processed_5m_time"] = (
+                saved.get("last_processed_bar_time")
             )
 
         return state
 
-    except (OSError, json.JSONDecodeError, TypeError):
+    except (
+        OSError,
+        json.JSONDecodeError,
+        TypeError,
+    ):
         return DEFAULT_STATE.copy()
 
 
@@ -95,4 +109,7 @@ def save_state(state):
         encoding="utf-8",
     )
 
-    os.replace(temp_file, STATE_FILE)
+    os.replace(
+        temp_file,
+        STATE_FILE,
+    )
