@@ -1,3 +1,4 @@
+
 import json
 import os
 from pathlib import Path
@@ -32,6 +33,7 @@ DEFAULT_STATE = {
 
     "last_range_alert_key": None,
     "last_range_alert_time": None,
+
     "data_error_sent": False,
 }
 
@@ -75,9 +77,7 @@ def load_state():
             ):
                 state[new_key] = saved[old_key]
 
-        if state.get(
-            "current_last_processed_5m_time"
-        ) is None:
+        if state.get("current_last_processed_5m_time") is None:
             state["current_last_processed_5m_time"] = (
                 saved.get("last_processed_bar_time")
             )
