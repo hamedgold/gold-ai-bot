@@ -36,6 +36,7 @@ def _prepare_closed_data(df, interval_minutes=CANDLE_MINUTES):
     d = df.copy()
 
     required = ["open", "high", "low", "close", "datetime"]
+
     if any(col not in d.columns for col in required):
         return None
 
@@ -48,7 +49,14 @@ def _prepare_closed_data(df, interval_minutes=CANDLE_MINUTES):
     for col in ("open", "high", "low", "close"):
         d[col] = pd.to_numeric(d[col], errors="coerce")
 
+    if "volume" in d.columns:
+        d["volume"] = pd.to_numeric(
+            d["volume"],
+            errors="coerce",
+        )
+
     d = d.dropna(subset=required)
+
     d = (
         d.sort_values("datetime")
         .drop_duplicates(subset=["datetime"], keep="last")
@@ -56,9 +64,11 @@ def _prepare_closed_data(df, interval_minutes=CANDLE_MINUTES):
     )
 
     now = pd.Timestamp.now(tz="UTC")
+
     candle_end = d["datetime"] + pd.Timedelta(
         minutes=interval_minutes
     )
+
     d = d.loc[candle_end <= now].reset_index(drop=True)
 
     invalid = (
@@ -94,6 +104,116 @@ def _add_indicators(df):
     d["atr"] = true_range.rolling(ATR_PERIOD).mean()
 
     return d
+
+
+def get_15m_trend(df_5m):
+    """
+    ساخت روند ۱۵ دقیقه‌ای از کندل‌های بسته‌شده ۵ دقیقه‌ای.
+    برای این کار درخواست جداگانه‌ای به API ارسال نمی‌شود.
+    """
+
+    d = _prepare_closed_data(df_5m, interval_minutes=5)
+
+    if d is None:
+        return {
+            "direction": 0,
+            "label": "داده ناکافی",
+        }
+
+    indexed = d.set_index("datetime")
+
+    aggregation = {
+        "open": "first",
+        "high": "max",
+        "low": "min",
+        "close": "last",
+    }
+
+    if "volume" in indexed.columns:
+        aggregation["volume"] = "sum"
+
+    bars = indexed.resample(
+        "15min",
+        label="left",
+        closed="left",
+    ).agg(aggregation)
+
+    counts = indexed["close"].resample(
+        "15min",
+        label="left",
+        closed="left",
+    ).count()
+
+    bars = bars.loc[counts == 3].dropna(
+        subset=["open", "high", "low", "close"]
+    )
+
+    if len(bars) < 65:
+        return {
+            "direction": 0,
+            "label": "داده ناکافی",
+        }
+
+    bars = bars.reset_index()
+    bars["ema20"] = _ema(bars["close"], 20)
+    bars["ema60"] = _ema(bars["close"], 60)
+
+    last = bars.iloc[-1]
+    previous = bars.iloc[-3]
+
+    if (
+        last["close"] > last["ema20"] > last["ema60"]
+        and last["ema20"] > previous["ema20"]
+    ):
+        return {
+            "direction": 1,
+            "label": "صعودی",
+        }
+
+    if (
+        last["close"] < last["ema20"] < last["ema60"]
+        and last["ema20"] < previous["ema20"]
+    ):
+        return {
+            "direction": -1,
+            "label": "نزولی",
+        }
+
+    return {
+        "direction": 0,
+        "label": "خنثی یا نامشخص",
+    }
+
+
+def volume_spike_ratio(df, lookback=20):
+    """
+    مقایسه حجم آخرین کندل بسته‌شده با میانه حجم کندل‌های قبلی.
+    این شاخص فقط در صورت وجود حجم معتبر قابل استفاده است.
+    """
+
+    if df is None or "volume" not in df.columns:
+        return None
+
+    volumes = pd.to_numeric(
+        df["volume"],
+        errors="coerce",
+    ).dropna()
+
+    if len(volumes) < lookback + 1:
+        return None
+
+    current_volume = float(volumes.iloc[-1])
+    previous = volumes.iloc[-lookback - 1:-1]
+
+    if current_volume <= 0 or previous.empty:
+        return None
+
+    baseline = float(previous.median())
+
+    if baseline <= 0:
+        return None
+
+    return current_volume / baseline
 
 
 def _session_info(timestamp):
@@ -184,6 +304,7 @@ def _calculate_risk_levels(d, side, entry, atr):
         fallback = float(
             d.iloc[-(SWING_LOOKBACK + 1):]["low"].min()
         )
+
         signal_anchor = float(d.iloc[-1]["low"])
 
         anchors = sorted(
@@ -200,6 +321,7 @@ def _calculate_risk_levels(d, side, entry, atr):
         fallback = float(
             d.iloc[-(SWING_LOOKBACK + 1):]["high"].max()
         )
+
         signal_anchor = float(d.iloc[-1]["high"])
 
         anchors = sorted(
