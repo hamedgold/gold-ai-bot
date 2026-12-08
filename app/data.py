@@ -121,6 +121,13 @@ def fetch_gold_bars(interval="5min", outputsize=150):
     for col in ("open", "high", "low", "close"):
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
+    # حجم اختیاری است؛ نبود آن نباید دریافت کندل را مختل کند.
+    if "volume" in df.columns:
+        df["volume"] = pd.to_numeric(
+            df["volume"],
+            errors="coerce",
+        )
+
     df["datetime"] = pd.to_datetime(
         df["datetime"],
         utc=True,
