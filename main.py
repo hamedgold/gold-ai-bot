@@ -8,7 +8,6 @@ from telegram.ext import (
 
 from app.runner import start_monitor
 
-
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
     format=(
@@ -71,9 +70,8 @@ async def help_cmd(update, context):
 async def status(update, context):
     await update.message.reply_text(
         "وضعیت: فعال\n"
-        "تنظیم کلید داده بازار: "
-        + ("بله" if API_KEY else "خیر")
-        + "\n"
+        f"تنظیم کلید داده بازار: "
+        f"{'بله' if API_KEY else 'خیر'}\n"
         "حالت: هشدار آزمایشی، بدون اجرای سفارش\n"
         "نماد: XAU/USD\n"
         "تحلیل و ورود: ۵ دقیقه\n"
