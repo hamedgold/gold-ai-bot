@@ -2,11 +2,11 @@ import os
 import time
 import threading
 
-import requests
 import pandas as pd
-
+import requests
 
 BASE_URL = "https://api.twelvedata.com/time_series"
+
 CACHE_SECONDS = int(os.getenv("DATA_CACHE_SECONDS", "55"))
 RATE_LIMIT_COOLDOWN = 300
 
@@ -57,7 +57,9 @@ def fetch_gold_bars(interval="5min", outputsize=150):
 
         if response.status_code == 429:
             with _cache_lock:
-                _blocked_until = time.monotonic() + RATE_LIMIT_COOLDOWN
+                _blocked_until = (
+                    time.monotonic() + RATE_LIMIT_COOLDOWN
+                )
 
             raise RuntimeError(
                 "محدودیت درخواست Twelve Data فعال شد؛ "
@@ -111,7 +113,13 @@ def fetch_gold_bars(interval="5min", outputsize=150):
 
     df = pd.DataFrame(payload["values"])
 
-    required = ["datetime", "open", "high", "low", "close"]
+    required = [
+        "datetime",
+        "open",
+        "high",
+        "low",
+        "close",
+    ]
 
     if any(col not in df.columns for col in required):
         raise RuntimeError(
@@ -119,9 +127,11 @@ def fetch_gold_bars(interval="5min", outputsize=150):
         )
 
     for col in ("open", "high", "low", "close"):
-        df[col] = pd.to_numeric(df[col], errors="coerce")
+        df[col] = pd.to_numeric(
+            df[col],
+            errors="coerce",
+        )
 
-    # حجم اختیاری است؛ نبود آن نباید دریافت کندل را مختل کند.
     if "volume" in df.columns:
         df["volume"] = pd.to_numeric(
             df["volume"],
@@ -138,12 +148,17 @@ def fetch_gold_bars(interval="5min", outputsize=150):
 
     df = (
         df.sort_values("datetime")
-        .drop_duplicates(subset=["datetime"], keep="last")
+        .drop_duplicates(
+            subset=["datetime"],
+            keep="last",
+        )
         .reset_index(drop=True)
     )
 
     if df.empty:
-        raise RuntimeError("هیچ کندل معتبری دریافت نشد.")
+        raise RuntimeError(
+            "هیچ کندل معتبری دریافت نشد."
+        )
 
     invalid = (
         (df["high"] < df["low"])
