@@ -1,6 +1,7 @@
+
 import asyncio
 import logging
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -100,19 +101,6 @@ def _to_utc(value):
     return timestamp.tz_convert("UTC")
 
 
-async def send(context, chat_id, message):
-    try:
-        await context.bot.send_message(
-            chat_id=chat_id,
-            text=message,
-        )
-        return True
-
-    except Exception:
-        log.exception("Telegram message failed")
-        return False
-
-
 def _closed_1m_data(df):
     if df is None or df.empty:
         return None
@@ -131,6 +119,19 @@ def _closed_5m_data(df):
         df,
         interval_minutes=5,
     )
+
+
+async def send(context, chat_id, message):
+    try:
+        await context.bot.send_message(
+            chat_id=chat_id,
+            text=message,
+        )
+        return True
+
+    except Exception:
+        log.exception("Telegram message failed")
+        return False
 
 
 def range_alert_allowed(state, alert):
@@ -377,8 +378,8 @@ async def _check_new_signal(
     signal = dict(signal)
     signal["strategy"] = config["name"]
 
-    # سیگنال پس از بسته‌شدن کندل ۵ دقیقه‌ای صادر می‌شود.
     signal_time = _to_utc(signal["time"])
+
     signal["entry_time"] = (
         signal_time + pd.Timedelta(minutes=5)
     ).isoformat()
@@ -413,6 +414,7 @@ async def _manage_one_1m_bar(
     trade,
     bar,
     bar_time,
+    df_5m,
 ):
     config = STRATEGIES[strategy_key]
 
@@ -538,12 +540,7 @@ async def _manage_one_1m_bar(
                     "به TP2 رسیدی؛ حد ضرر شناور فعال شده است."
                 )
 
-            elif (
-                continuation_strength(
-                    state.get("_latest_5m_data"),
-                    trade,
-                )
-            ):
+            elif continuation_strength(df_5m, trade):
                 advice = (
                     "قدرت حرکت مناسب است؛ ادامه روند قابل بررسی است."
                 )
@@ -715,12 +712,6 @@ async def _manage_trade(
     ].copy()
 
     if not unseen.empty:
-        state["_latest_5m_data"] = (
-            _closed_5m_data(df_5m)
-            if df_5m is not None
-            else None
-        )
-
         for _, bar in unseen.iterrows():
             bar_time = str(bar["datetime"])
 
@@ -732,6 +723,7 @@ async def _manage_trade(
                 trade,
                 bar,
                 bar_time,
+                df_5m,
             )
 
             state[time_1m_key] = bar_time
@@ -900,11 +892,7 @@ def start_monitor(application, chat_id):
                         "منتظر نشانه معتبر شکست باش."
                     )
 
-                    if await send(
-                        context,
-                        chat_id,
-                        message,
-                    ):
+                    if await send(context, chat_id, message):
                         state["last_range_alert_key"] = key
                         state["last_range_alert_time"] = (
                             now_utc().isoformat()
@@ -970,8 +958,6 @@ def start_monitor(application, chat_id):
             state["channel_last_processed_5m_time"] = bar_time
 
             state["data_error_sent"] = False
-            state.pop("_latest_5m_data", None)
-
             save_state(state)
 
         except Exception as exc:
@@ -1004,4 +990,4 @@ def start_monitor(application, chat_id):
         interval=15,
         first=10,
         name="gold-market-monitor",
-                )
+    )
