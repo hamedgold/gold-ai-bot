@@ -1,7 +1,6 @@
 import pandas as pd
 from zoneinfo import ZoneInfo
 
-
 ATR_PERIOD = 14
 SWING_LOOKBACK = 12
 CANDLE_MINUTES = 5
@@ -26,16 +25,28 @@ TOKYO_TZ = ZoneInfo("Asia/Tokyo")
 
 
 def _ema(series, period):
-    return series.ewm(span=period, adjust=False).mean()
+    return series.ewm(
+        span=period,
+        adjust=False,
+    ).mean()
 
 
-def _prepare_closed_data(df, interval_minutes=CANDLE_MINUTES):
+def _prepare_closed_data(
+    df,
+    interval_minutes=CANDLE_MINUTES,
+):
     if df is None or len(df) < 70:
         return None
 
     d = df.copy()
 
-    required = ["open", "high", "low", "close", "datetime"]
+    required = [
+        "open",
+        "high",
+        "low",
+        "close",
+        "datetime",
+    ]
 
     if any(col not in d.columns for col in required):
         return None
@@ -47,7 +58,10 @@ def _prepare_closed_data(df, interval_minutes=CANDLE_MINUTES):
     )
 
     for col in ("open", "high", "low", "close"):
-        d[col] = pd.to_numeric(d[col], errors="coerce")
+        d[col] = pd.to_numeric(
+            d[col],
+            errors="coerce",
+        )
 
     if "volume" in d.columns:
         d["volume"] = pd.to_numeric(
@@ -59,17 +73,23 @@ def _prepare_closed_data(df, interval_minutes=CANDLE_MINUTES):
 
     d = (
         d.sort_values("datetime")
-        .drop_duplicates(subset=["datetime"], keep="last")
+        .drop_duplicates(
+            subset=["datetime"],
+            keep="last",
+        )
         .reset_index(drop=True)
     )
 
     now = pd.Timestamp.now(tz="UTC")
 
-    candle_end = d["datetime"] + pd.Timedelta(
-        minutes=interval_minutes
+    candle_end = (
+        d["datetime"]
+        + pd.Timedelta(minutes=interval_minutes)
     )
 
-    d = d.loc[candle_end <= now].reset_index(drop=True)
+    d = d.loc[
+        candle_end <= now
+    ].reset_index(drop=True)
 
     invalid = (
         (d["high"] < d["low"])
@@ -101,18 +121,19 @@ def _add_indicators(df):
         axis=1,
     ).max(axis=1)
 
-    d["atr"] = true_range.rolling(ATR_PERIOD).mean()
+    d["atr"] = true_range.rolling(
+        ATR_PERIOD,
+        min_periods=ATR_PERIOD,
+    ).mean()
 
     return d
 
 
 def get_15m_trend(df_5m):
-    """
-    ساخت روند ۱۵ دقیقه‌ای از کندل‌های بسته‌شده ۵ دقیقه‌ای.
-    برای این کار درخواست جداگانه‌ای به API ارسال نمی‌شود.
-    """
-
-    d = _prepare_closed_data(df_5m, interval_minutes=5)
+    d = _prepare_closed_data(
+        df_5m,
+        interval_minutes=5,
+    )
 
     if d is None:
         return {
@@ -144,7 +165,9 @@ def get_15m_trend(df_5m):
         closed="left",
     ).count()
 
-    bars = bars.loc[counts == 3].dropna(
+    bars = bars.loc[
+        counts == 3
+    ].dropna(
         subset=["open", "high", "low", "close"]
     )
 
@@ -155,6 +178,7 @@ def get_15m_trend(df_5m):
         }
 
     bars = bars.reset_index()
+
     bars["ema20"] = _ema(bars["close"], 20)
     bars["ema60"] = _ema(bars["close"], 60)
 
@@ -186,11 +210,6 @@ def get_15m_trend(df_5m):
 
 
 def volume_spike_ratio(df, lookback=20):
-    """
-    مقایسه حجم آخرین کندل بسته‌شده با میانه حجم کندل‌های قبلی.
-    این شاخص فقط در صورت وجود حجم معتبر قابل استفاده است.
-    """
-
     if df is None or "volume" not in df.columns:
         return None
 
@@ -225,7 +244,10 @@ def _session_info(timestamp):
         timestamp = timestamp.tz_convert("UTC")
 
     iran_time = timestamp.tz_convert(IRAN_TZ)
-    iran_minutes = iran_time.hour * 60 + iran_time.minute
+    iran_minutes = (
+        iran_time.hour * 60
+        + iran_time.minute
+    )
 
     preferred = (
         10 * 60 + 30 <= iran_minutes < 13 * 60 + 30
@@ -370,7 +392,9 @@ def _calculate_risk_levels(d, side, entry, atr):
 
 def _calculate_targets(entry, direction, risk):
     return {
-        name: float(entry + direction * risk * multiple)
+        name: float(
+            entry + direction * risk * multiple
+        )
         for name, multiple in TP_R_MULTIPLES.items()
     }
 
@@ -400,6 +424,7 @@ def range_alert(df):
         return None
 
     d = _add_indicators(d)
+
     last = d.iloc[-1]
     atr = float(last["atr"])
 
@@ -457,13 +482,17 @@ def _retracement_bonus(d, side, atr):
         if not bullish or close <= float(prev["close"]):
             return 0, None
 
-        retracement = (swing_high - close) / swing_size
+        retracement = (
+            swing_high - close
+        ) / swing_size
 
     else:
         if not bearish or close >= float(prev["close"]):
             return 0, None
 
-        retracement = (close - swing_low) / swing_size
+        retracement = (
+            close - swing_low
+        ) / swing_size
 
     if 0.35 <= retracement <= 0.65:
         return 6, "عمق پولبک در محدوده مناسب"
@@ -472,6 +501,30 @@ def _retracement_bonus(d, side, atr):
         return 3, "عمق پولبک قابل قبول"
 
     return 0, None
+
+
+def _market_is_choppy(d, atr):
+    if len(d) < 15 or atr <= 0:
+        return False
+
+    recent = d.iloc[-13:]
+    close = recent["close"]
+    ema20 = recent["ema20"]
+
+    sides = (close > ema20).astype(int)
+    crosses = int(
+        (sides.diff().abs().fillna(0) > 0).sum()
+    )
+
+    ema_spread = abs(
+        float(recent.iloc[-1]["ema20"])
+        - float(recent.iloc[-1]["ema60"])
+    )
+
+    return (
+        crosses >= 7
+        and ema_spread < 0.18 * atr
+    )
 
 
 def analyze(df):
@@ -489,6 +542,9 @@ def analyze(df):
     atr = float(last["atr"])
 
     if pd.isna(atr) or atr <= 0:
+        return None
+
+    if _market_is_choppy(d, atr):
         return None
 
     close = float(last["close"])
@@ -531,11 +587,17 @@ def analyze(df):
         score_sell += 6
         reasons_sell.append("شیب نزولی EMA20")
 
-    if last["high"] > prev["high"] and last["low"] > prev["low"]:
+    if (
+        last["high"] > prev["high"]
+        and last["low"] > prev["low"]
+    ):
         score_buy += 10
         reasons_buy.append("ساختار سقف و کف بالاتر")
 
-    if last["high"] < prev["high"] and last["low"] < prev["low"]:
+    if (
+        last["high"] < prev["high"]
+        and last["low"] < prev["low"]
+    ):
         score_sell += 10
         reasons_sell.append("ساختار سقف و کف پایین‌تر")
 
@@ -551,13 +613,15 @@ def analyze(df):
             score_buy += 10
             reasons_buy.append("کندل شکست دارای بدنه مناسب است")
 
-    elif high > range_high and close <= range_high:
-        if upper_wick >= max(body * 0.6, 0.10 * atr):
-            score_sell += 18
-            reasons_sell.append(
-                "نفوذ به سقف و برگشت داخل محدوده؛ "
-                "احتمال شکست کاذب"
-            )
+    elif (
+        high > range_high
+        and close <= range_high
+        and upper_wick >= max(body * 0.6, 0.10 * atr)
+    ):
+        score_sell += 18
+        reasons_sell.append(
+            "نفوذ به سقف و برگشت داخل محدوده؛ احتمال شکست کاذب"
+        )
 
     if close < range_low:
         score_sell += 25
@@ -567,13 +631,15 @@ def analyze(df):
             score_sell += 10
             reasons_sell.append("کندل شکست دارای بدنه مناسب است")
 
-    elif low < range_low and close >= range_low:
-        if lower_wick >= max(body * 0.6, 0.10 * atr):
-            score_buy += 18
-            reasons_buy.append(
-                "نفوذ به کف و برگشت داخل محدوده؛ "
-                "احتمال شکست کاذب"
-            )
+    elif (
+        low < range_low
+        and close >= range_low
+        and lower_wick >= max(body * 0.6, 0.10 * atr)
+    ):
+        score_buy += 18
+        reasons_buy.append(
+            "نفوذ به کف و برگشت داخل محدوده؛ احتمال شکست کاذب"
+        )
 
     if bullish and body >= 0.45 * atr:
         score_buy += 15
@@ -599,11 +665,19 @@ def analyze(df):
         score_sell += 5
         reasons_sell.append("واکنش نزولی به EMA60")
 
-    if low > prev2["low"] and close > prev["high"] and bullish:
+    if (
+        low > prev2["low"]
+        and close > prev["high"]
+        and bullish
+    ):
         score_buy += 15
         reasons_buy.append("برگشت صعودی از ساختار قیمت")
 
-    if high < prev2["high"] and close < prev["low"] and bearish:
+    if (
+        high < prev2["high"]
+        and close < prev["low"]
+        and bearish
+    ):
         score_sell += 15
         reasons_sell.append("برگشت نزولی از ساختار قیمت")
 
@@ -625,34 +699,52 @@ def analyze(df):
         score_sell += 10
         reasons_sell.append("بازگشت نزولی پس از دو کندل مخالف")
 
-    bonus, reason = _retracement_bonus(d, "BUY", atr)
+    bonus, reason = _retracement_bonus(
+        d,
+        "BUY",
+        atr,
+    )
     score_buy += bonus
 
     if reason:
         reasons_buy.append(reason)
 
-    bonus, reason = _retracement_bonus(d, "SELL", atr)
+    bonus, reason = _retracement_bonus(
+        d,
+        "SELL",
+        atr,
+    )
     score_sell += bonus
 
     if reason:
         reasons_sell.append(reason)
 
-    session, preferred = _session_info(last["datetime"])
+    session, preferred = _session_info(
+        last["datetime"]
+    )
 
     if preferred:
         if score_buy > score_sell:
             score_buy += 5
-            reasons_buy.append("۵ امتیاز تشویقی ساعت منتخب تهران")
+            reasons_buy.append(
+                "۵ امتیاز تشویقی ساعت منتخب تهران"
+            )
 
         elif score_sell > score_buy:
             score_sell += 5
-            reasons_sell.append("۵ امتیاز تشویقی ساعت منتخب تهران")
+            reasons_sell.append(
+                "۵ امتیاز تشویقی ساعت منتخب تهران"
+            )
 
     if score_buy > score_sell:
-        side, score, reasons = "BUY", score_buy, reasons_buy
+        side = "BUY"
+        score = score_buy
+        reasons = reasons_buy
 
     elif score_sell > score_buy:
-        side, score, reasons = "SELL", score_sell, reasons_sell
+        side = "SELL"
+        score = score_sell
+        reasons = reasons_sell
 
     else:
         return None
@@ -684,7 +776,9 @@ def analyze(df):
     reasons.append(
         f"ریسک حد ضرر: {risk_data['risk_atr']:.2f} ATR"
     )
-    reasons.append("اهداف بر اساس نسبت ریسک به بازده ۱ تا ۴")
+    reasons.append(
+        "اهداف بر اساس نسبت ریسک به بازده ۱ تا ۴"
+    )
 
     return {
         "strategy": "استراتژی اصلی",
