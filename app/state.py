@@ -1,13 +1,10 @@
-
 import json
 import os
 from pathlib import Path
 
-
 STATE_FILE = Path(
     os.getenv("STATE_FILE", "bot_state.json")
 )
-
 
 DEFAULT_STATE = {
     "current_trade": None,
@@ -33,7 +30,6 @@ DEFAULT_STATE = {
 
     "last_range_alert_key": None,
     "last_range_alert_time": None,
-
     "data_error_sent": False,
 }
 
