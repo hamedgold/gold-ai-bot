@@ -5,8 +5,7 @@ from app.strategy import (
     _add_indicators,
 )
 
-
-CHANNEL_LOOKBACK = 50
+CHANNEL_LOOKBACK = 80
 MIN_PIVOTS = 3
 
 CHANNEL_MIN_WIDTH_ATR = 0.5
@@ -81,7 +80,10 @@ def _detect_channel(history, atr):
     highs = _pivots(d, "high", "high")
     lows = _pivots(d, "low", "low")
 
-    if len(highs) < MIN_PIVOTS or len(lows) < MIN_PIVOTS:
+    if (
+        len(highs) < MIN_PIVOTS
+        or len(lows) < MIN_PIVOTS
+    ):
         return None
 
     high_slope = _linear_slope(highs)
@@ -90,8 +92,9 @@ def _detect_channel(history, atr):
     if high_slope is None or low_slope is None:
         return None
 
-    # دو مرز کانال باید تقریباً موازی باشند.
-    if abs(high_slope - low_slope) * 20 > 0.8 * atr:
+    slope_difference = abs(high_slope - low_slope)
+
+    if slope_difference * CHANNEL_LOOKBACK > 0.8 * atr:
         return None
 
     slope = (high_slope + low_slope) / 2.0
@@ -118,6 +121,42 @@ def _detect_channel(history, atr):
     ):
         return None
 
+    upper_errors = [
+        abs(
+            price
+            - (upper_intercept + slope * index)
+        )
+        for index, price in highs
+    ]
+
+    lower_errors = [
+        abs(
+            price
+            - (lower_intercept + slope * index)
+        )
+        for index, price in lows
+    ]
+
+    fit_error = _median(
+        upper_errors + lower_errors
+    )
+
+    if fit_error > 0.35 * atr:
+        return None
+
+    upper_touches = sum(
+        error <= 0.30 * atr
+        for error in upper_errors
+    )
+
+    lower_touches = sum(
+        error <= 0.30 * atr
+        for error in lower_errors
+    )
+
+    if upper_touches < 2 or lower_touches < 2:
+        return None
+
     slope_move = slope * 20
 
     if slope_move > 0.15 * atr:
@@ -137,6 +176,8 @@ def _detect_channel(history, atr):
         "width": float(width),
         "direction": direction,
         "label": label,
+        "fit_error": float(fit_error),
+        "touches": upper_touches + lower_touches,
     }
 
 
@@ -145,21 +186,12 @@ def _line_value(intercept, slope, index):
 
 
 def analyze_channel_breakout(df):
-    """
-    شکست کانال ۵ دقیقه‌ای با دو کندل بسته‌شده:
-    کندل اول شکست و کندل دوم تأیید ادامه حرکت.
-
-    این الگوریتم یک مدل محاسباتی تقریبی از مفاهیم کانال و
-    Follow-through در پرایس‌اکشن است، نه بازسازی کامل
-    تمام قواعد آموزشی ال بروکس.
-    """
-
     d = _prepare_closed_data(
         df,
         interval_minutes=5,
     )
 
-    if d is None or len(d) < 90:
+    if d is None or len(d) < CHANNEL_LOOKBACK + 10:
         return None
 
     d = _add_indicators(d)
@@ -172,10 +204,14 @@ def analyze_channel_breakout(df):
     if pd.isna(atr) or atr <= 0:
         return None
 
-    # دو کندل شکست و تأیید در ساخت کانال دخالت ندارند.
-    history = d.iloc[-(CHANNEL_LOOKBACK + 2):-2].copy()
+    history = d.iloc[
+        -(CHANNEL_LOOKBACK + 2):-2
+    ].copy()
 
-    channel = _detect_channel(history, atr)
+    channel = _detect_channel(
+        history,
+        atr,
+    )
 
     if channel is None:
         return None
@@ -253,15 +289,19 @@ def analyze_channel_breakout(df):
             low,
         )
 
-        stop = structural_stop - STOP_BUFFER_ATR * atr
+        stop = (
+            structural_stop
+            - STOP_BUFFER_ATR * atr
+        )
+
         entry = close
         risk = entry - stop
 
         reasons = [
             channel["label"],
-            "بسته‌شدن کندل شکست بالای مرز کانال",
-            "تأیید شکست با کندل صعودی بعدی",
-            "بسته‌شدن کندل تأیید بالاتر از کندل قبلی",
+            "بسته‌شدن دو کندل خارج از مرز بالایی کانال",
+            "تأیید شکست با کندل صعودی",
+            "بدنه کندل تأیید نسبت به ATR مناسب است",
             "ورود بیش از حد از مرز کانال فاصله نگرفته است",
         ]
 
@@ -274,15 +314,19 @@ def analyze_channel_breakout(df):
             high,
         )
 
-        stop = structural_stop + STOP_BUFFER_ATR * atr
+        stop = (
+            structural_stop
+            + STOP_BUFFER_ATR * atr
+        )
+
         entry = close
         risk = stop - entry
 
         reasons = [
             channel["label"],
-            "بسته‌شدن کندل شکست زیر مرز کانال",
-            "تأیید شکست با کندل نزولی بعدی",
-            "بسته‌شدن کندل تأیید پایین‌تر از کندل قبلی",
+            "بسته‌شدن دو کندل خارج از مرز پایینی کانال",
+            "تأیید شکست با کندل نزولی",
+            "بدنه کندل تأیید نسبت به ATR مناسب است",
             "ورود بیش از حد از مرز کانال فاصله نگرفته است",
         ]
 
@@ -302,16 +346,31 @@ def analyze_channel_breakout(df):
     tp3 = entry + direction * risk * 3
     tp4 = entry + direction * risk * 4
 
+    fit_quality = max(
+        0,
+        10 - int(channel["fit_error"] / atr * 20),
+    )
+
+    touch_quality = min(
+        5,
+        int(channel["touches"]),
+    )
+
+    score = min(
+        95,
+        75 + fit_quality + touch_quality,
+    )
+
     reasons.extend([
         "حد ضرر پشت ساختار کندل شکست و تأیید",
-        "وجود تأیید ادامه حرکت پس از شکست کانال",
+        "کیفیت برازش مرزهای کانال بررسی شده است",
     ])
 
     return {
         "strategy": "شکست کانال با تأییدیه",
         "side": side,
         "direction": direction,
-        "score": 85,
+        "score": int(score),
         "entry": float(entry),
         "stop": float(stop),
         "risk": float(risk),
@@ -328,4 +387,4 @@ def analyze_channel_breakout(df):
         "channel_width_atr": float(
             channel["width"] / atr
         ),
-  }
+    }
