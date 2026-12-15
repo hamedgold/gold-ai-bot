@@ -8,6 +8,7 @@ from telegram.ext import (
 
 from app.runner import start_monitor
 
+
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
     format=(
@@ -57,7 +58,7 @@ async def help_cmd(update, context):
         "دارای فیلتر جلوگیری از ورود در انتهای سشن منتخب\n\n"
         "استراتژی شکست کانال:\n"
         "حداقل امتیاز: ۸۰ از ۱۰۰\n"
-        "نیازمند شکست کانال و تأیید کندل بعدی\n"
+        "نیازمند شکست و تأیید کندل‌ها\n"
         "اهداف: TP1 تا TP4\n\n"
         "هر سه استراتژی وضعیت معاملات مستقل دارند.\n"
         "روند ۱۵ دقیقه‌ای فیلتر سخت ورود نیست و فقط "
@@ -70,8 +71,7 @@ async def help_cmd(update, context):
 async def status(update, context):
     await update.message.reply_text(
         "وضعیت: فعال\n"
-        f"تنظیم کلید داده بازار: "
-        f"{'بله' if API_KEY else 'خیر'}\n"
+        f"کلید داده بازار: {'بله' if API_KEY else 'خیر'}\n"
         "حالت: هشدار آزمایشی، بدون اجرای سفارش\n"
         "نماد: XAU/USD\n"
         "تحلیل و ورود: ۵ دقیقه\n"
@@ -120,7 +120,6 @@ def main():
     )
 
     log.info("Gold AI Bot started")
-
     application.run_polling()
 
 
