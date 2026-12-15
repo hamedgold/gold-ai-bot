@@ -7,10 +7,15 @@ from app.strategy import (
 )
 
 MIN_SP2L_SCORE = 80
+
 MAX_STOP_ATR = 2.0
 MIN_STOP_ATR = 0.20
 
 SESSION_END_BUFFER_MINUTES = 30
+
+MIN_LEG1_ATR = 1.2
+MIN_CORRECTION_RATIO = 0.15
+MAX_CORRECTION_RATIO = 0.75
 
 
 def _is_late_session(timestamp):
@@ -27,17 +32,13 @@ def _is_late_session(timestamp):
     session_1_end = 13 * 60 + 30
     session_2_end = 18 * 60 + 30
 
-    late_session_1 = (
+    return (
         session_1_end - SESSION_END_BUFFER_MINUTES
         <= minutes < session_1_end
-    )
-
-    late_session_2 = (
+        or
         session_2_end - SESSION_END_BUFFER_MINUTES
         <= minutes < session_2_end
     )
-
-    return late_session_1 or late_session_2
 
 
 def analyze_sp2l(df):
@@ -67,23 +68,26 @@ def analyze_sp2l(df):
 
     range_high = float(recent["high"].max())
     range_low = float(recent["low"].min())
-    range_width = range_high - range_low
 
-    if range_width <= 0:
+    if range_high <= range_low:
         return None
 
     impulse = d.iloc[-6:-3]
     correction = d.iloc[-3:-1]
-
     previous = d.iloc[-2]
 
     impulse_high = float(impulse["high"].max())
     impulse_low = float(impulse["low"].min())
 
-    leg1_size = impulse_high - impulse_low
+    first_impulse_open = float(impulse.iloc[0]["open"])
 
-    if leg1_size < 1.2 * atr:
-        return None
+    impulse_bullish = int(
+        (impulse["close"] > impulse["open"]).sum()
+    )
+
+    impulse_bearish = int(
+        (impulse["close"] < impulse["open"]).sum()
+    )
 
     close = float(last["close"])
     op = float(last["open"])
@@ -94,31 +98,23 @@ def analyze_sp2l(df):
     if pd.isna(ema20) or pd.isna(ema60):
         return None
 
-    impulse_bullish = int(
-        (impulse["close"] > impulse["open"]).sum()
-    )
-
-    impulse_bearish = int(
-        (impulse["close"] < impulse["open"]).sum()
-    )
-
     side = None
 
     if (
         float(impulse.iloc[-1]["close"]) > range_high
         and impulse_high > range_high
+        and impulse_bullish >= 2
         and close > ema20
         and ema20 >= ema60
-        and impulse_bullish >= 2
     ):
         side = "BUY"
 
     elif (
         float(impulse.iloc[-1]["close"]) < range_low
         and impulse_low < range_low
+        and impulse_bearish >= 2
         and close < ema20
         and ema20 <= ema60
-        and impulse_bearish >= 2
     ):
         side = "SELL"
 
@@ -128,10 +124,14 @@ def analyze_sp2l(df):
     direction = 1 if side == "BUY" else -1
 
     if side == "BUY":
+        leg1_size = impulse_high - first_impulse_open
+
         correction_low = float(correction["low"].min())
         correction_high = float(correction["high"].max())
 
         correction_depth = impulse_high - correction_low
+
+        structural_stop = correction_low
 
         confirmation = (
             close > op
@@ -139,13 +139,15 @@ def analyze_sp2l(df):
             and close > correction_high
         )
 
-        structural_stop = correction_low
-
     else:
+        leg1_size = first_impulse_open - impulse_low
+
         correction_high = float(correction["high"].max())
         correction_low = float(correction["low"].min())
 
         correction_depth = correction_high - impulse_low
+
+        structural_stop = correction_high
 
         confirmation = (
             close < op
@@ -153,11 +155,16 @@ def analyze_sp2l(df):
             and close < correction_low
         )
 
-        structural_stop = correction_high
+    if leg1_size < MIN_LEG1_ATR * atr:
+        return None
 
     correction_ratio = correction_depth / leg1_size
 
-    if not 0.15 <= correction_ratio <= 0.75:
+    if not (
+        MIN_CORRECTION_RATIO
+        <= correction_ratio
+        <= MAX_CORRECTION_RATIO
+    ):
         return None
 
     if not confirmation:
@@ -167,8 +174,17 @@ def analyze_sp2l(df):
 
     if side == "BUY":
         leg2_progress = entry - correction_low
+        tp1 = correction_low + leg1_size
+        stop = structural_stop - 0.12 * atr
+        risk = entry - stop
+        reward = tp1 - entry
+
     else:
         leg2_progress = correction_high - entry
+        tp1 = correction_high - leg1_size
+        stop = structural_stop + 0.12 * atr
+        risk = stop - entry
+        reward = entry - tp1
 
     if leg2_progress <= 0:
         return None
@@ -177,20 +193,6 @@ def analyze_sp2l(df):
 
     if leg2_ratio >= 1.0:
         return None
-
-    buffer = 0.12 * atr
-
-    if side == "BUY":
-        stop = structural_stop - buffer
-        risk = entry - stop
-        tp1 = correction_low + leg1_size
-        reward = tp1 - entry
-
-    else:
-        stop = structural_stop + buffer
-        risk = stop - entry
-        tp1 = correction_high - leg1_size
-        reward = entry - tp1
 
     if risk <= 0 or reward <= 0:
         return None
@@ -233,11 +235,11 @@ def analyze_sp2l(df):
     if score < MIN_SP2L_SCORE:
         return None
 
-    reasons.append("حد ضرر پشت انتهای ساختاری اصلاح")
-    reasons.append("TP1 بر اساس تصویرسازی AB=CD")
-    reasons.append(
-        f"نسبت هدف به ریسک: {reward_r:.2f}R"
-    )
+    reasons.extend([
+        "حد ضرر پشت انتهای ساختاری اصلاح",
+        "TP1 بر اساس تصویرسازی AB=CD",
+        f"نسبت هدف به ریسک: {reward_r:.2f}R",
+    ])
 
     return {
         "strategy": "SP2L",
