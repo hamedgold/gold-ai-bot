@@ -1,4 +1,3 @@
-
 import asyncio
 import logging
 from datetime import datetime, timezone
@@ -21,6 +20,7 @@ from app.sp2l_strategy import analyze_sp2l
 from app.channel import analyze_channel_breakout
 from app.state import load_state, save_state
 
+
 log = logging.getLogger(__name__)
 
 MIN_SIGNAL_SCORE = 60
@@ -33,6 +33,7 @@ VOLUME_SPIKE_THRESHOLD = 1.5
 VOLUME_SCORE_BONUS = 5
 
 TEHRAN_TZ = ZoneInfo("Asia/Tehran")
+
 
 STRATEGIES = {
     "current": {
@@ -352,10 +353,10 @@ async def _check_new_signal(
     signal_key_name = config["state_signal"]
 
     if state.get(trade_key) is not None:
-        return
+        return True
 
     if not signal:
-        return
+        return True
 
     signal = _apply_market_context(
         signal,
@@ -363,17 +364,17 @@ async def _check_new_signal(
     )
 
     if not signal:
-        return
+        return True
 
     if int(signal.get("score", 0)) < minimum_score:
-        return
+        return True
 
     signal_key = (
         f'{signal["side"]}:{signal["time"]}'
     )
 
     if signal_key == state.get(signal_key_name):
-        return
+        return True
 
     signal = dict(signal)
     signal["strategy"] = config["name"]
@@ -393,7 +394,7 @@ async def _check_new_signal(
     )
 
     if not await send(context, chat_id, message):
-        return
+        return False
 
     state[signal_key_name] = signal_key
     state[trade_key] = signal
@@ -404,6 +405,7 @@ async def _check_new_signal(
     state[config["state_5m"]] = None
 
     save_state(state)
+    return True
 
 
 async def _manage_one_1m_bar(
@@ -643,17 +645,13 @@ async def _manage_trade(
     config = STRATEGIES[strategy_key]
 
     trade_key = config["state_trade"]
-    tp_state_key = config["state_tp"]
     alert_state_key = config["state_alert"]
     time_1m_key = config["state_1m"]
     time_5m_key = config["state_5m"]
 
     trade = state.get(trade_key)
 
-    if not trade:
-        return
-
-    if trade.get("review_required"):
+    if not trade or trade.get("review_required"):
         return
 
     closed_1m = _closed_1m_data(df_1m)
@@ -667,6 +665,8 @@ async def _manage_trade(
             trade["time"],
         )
     )
+
+    last_processed = None
 
     if state.get(time_1m_key):
         last_processed = _to_utc(
@@ -726,11 +726,11 @@ async def _manage_trade(
                 df_5m,
             )
 
-            state[time_1m_key] = bar_time
-            save_state(state)
-
             if not keep_processing:
                 return
+
+            state[time_1m_key] = bar_time
+            save_state(state)
 
             if (
                 state.get(trade_key) is None
@@ -897,65 +897,54 @@ def start_monitor(application, chat_id):
                         state["last_range_alert_time"] = (
                             now_utc().isoformat()
                         )
+                        save_state(state)
 
-            if (
-                state.get("current_last_processed_5m_time")
-                != bar_time
-                and state.get("current_trade") is None
-            ):
-                current_signal = analyze(closed)
-
-                await _check_new_signal(
-                    context,
-                    chat_id,
-                    state,
+            signal_jobs = (
+                (
                     "current",
-                    current_signal,
+                    analyze,
                     MIN_SIGNAL_SCORE,
-                    closed,
-                )
-
-            state["current_last_processed_5m_time"] = bar_time
-
-            if (
-                state.get("sp2l_last_processed_5m_time")
-                != bar_time
-                and state.get("sp2l_trade") is None
-            ):
-                sp2l_signal = analyze_sp2l(closed)
-
-                await _check_new_signal(
-                    context,
-                    chat_id,
-                    state,
+                ),
+                (
                     "sp2l",
-                    sp2l_signal,
+                    analyze_sp2l,
                     SP2L_MIN_SIGNAL_SCORE,
-                    closed,
-                )
+                ),
+                (
+                    "channel",
+                    analyze_channel_breakout,
+                    CHANNEL_MIN_SIGNAL_SCORE,
+                ),
+            )
 
-            state["sp2l_last_processed_5m_time"] = bar_time
+            for strategy_key, analyzer, minimum_score in signal_jobs:
+                config = STRATEGIES[strategy_key]
 
-            if (
-                state.get("channel_last_processed_5m_time")
-                != bar_time
-                and state.get("channel_trade") is None
-            ):
-                channel_signal = analyze_channel_breakout(
-                    closed
-                )
+                processed_key = config["state_5m"]
 
-                await _check_new_signal(
+                if state.get(processed_key) == bar_time:
+                    continue
+
+                if state.get(config["state_trade"]) is not None:
+                    state[processed_key] = bar_time
+                    save_state(state)
+                    continue
+
+                signal = analyzer(closed)
+
+                processed = await _check_new_signal(
                     context,
                     chat_id,
                     state,
-                    "channel",
-                    channel_signal,
-                    CHANNEL_MIN_SIGNAL_SCORE,
+                    strategy_key,
+                    signal,
+                    minimum_score,
                     closed,
                 )
 
-            state["channel_last_processed_5m_time"] = bar_time
+                if processed:
+                    state[processed_key] = bar_time
+                    save_state(state)
 
             state["data_error_sent"] = False
             save_state(state)
